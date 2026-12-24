@@ -69,4 +69,34 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX idx_ingest_lookup ON ingest_log(league_code, season, status)",
         ),
     ),
+    (
+        2,
+        (
+            """
+            CREATE TABLE ratings (
+                match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+                team TEXT NOT NULL,
+                side TEXT NOT NULL CHECK (side IN ('home', 'away')),
+                league_code TEXT NOT NULL,
+                season TEXT NOT NULL,
+                match_date TEXT NOT NULL,
+                rating_before REAL NOT NULL,
+                rating_after REAL NOT NULL,
+                rating_change REAL NOT NULL,
+                matches_played INTEGER NOT NULL,
+                PRIMARY KEY (match_id, team)
+            )
+            """,
+            "CREATE INDEX idx_ratings_team_date ON ratings(league_code, team, match_date)",
+            """
+            CREATE TABLE elo_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                computed_at TEXT NOT NULL,
+                config_json TEXT NOT NULL,
+                match_count INTEGER NOT NULL,
+                snapshot_count INTEGER NOT NULL
+            )
+            """,
+        ),
+    ),
 )

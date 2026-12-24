@@ -56,3 +56,14 @@ class MatchCount:
     season: str
     matches: int
     missing_odds: int
+
+
+@dataclass(frozen=True, slots=True)
+class EloRun:
+    """Audit row of one completed Elo computation."""
+
+    id: int
+    computed_at: datetime
+    config_json: str
+    match_count: int
+    snapshot_count: int

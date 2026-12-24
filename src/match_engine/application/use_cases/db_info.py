@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 
-from match_engine.application.dtos import IngestRecord, MatchCount
-from match_engine.application.ports import MatchRepository
+from match_engine.application.dtos import EloRun, IngestRecord, MatchCount
+from match_engine.application.ports import MatchRepository, RatingsRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,13 +15,21 @@ class DbInfo:
     total_matches: int
     counts: tuple[MatchCount, ...]
     recent_ingests: tuple[IngestRecord, ...]
+    latest_elo_run: EloRun | None
 
 
 class GetDbInfoUseCase:
-    """Collect schema version, row counts, and recent ingest history."""
+    """Collect schema version, row counts, and recent ingest/Elo history."""
 
-    def __init__(self, *, repository: MatchRepository, db_path: str) -> None:
+    def __init__(
+        self,
+        *,
+        repository: MatchRepository,
+        ratings: RatingsRepository,
+        db_path: str,
+    ) -> None:
         self._repository = repository
+        self._ratings = ratings
         self._db_path = db_path
 
     def run(self, *, limit: int = 10) -> DbInfo:
@@ -32,4 +40,5 @@ class GetDbInfoUseCase:
             total_matches=sum(count.matches for count in counts),
             counts=counts,
             recent_ingests=self._repository.recent_ingests(limit=limit),
+            latest_elo_run=self._ratings.latest_elo_run(),
         )

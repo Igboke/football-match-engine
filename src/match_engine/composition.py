@@ -9,8 +9,12 @@ from dataclasses import dataclass
 
 from match_engine.adapters.ingest.football_data import FootballDataSource
 from match_engine.adapters.ingest.football_data_csv import FootballDataCsvParser
-from match_engine.adapters.persistence.sqlite import SqliteMatchRepository
+from match_engine.adapters.persistence.sqlite import (
+    SqliteMatchRepository,
+    SqliteRatingsRepository,
+)
 from match_engine.adapters.system_clock import SystemClock
+from match_engine.application.use_cases.compute_ratings import ComputeRatingsUseCase
 from match_engine.application.use_cases.db_info import GetDbInfoUseCase
 from match_engine.application.use_cases.ingest import IngestUseCase
 from match_engine.config.leagues import load_leagues_config
@@ -61,8 +65,28 @@ def build_ingest_use_case(context: AppContext) -> IngestUseCase:
     )
 
 
+def build_ratings_repository(settings: Settings) -> SqliteRatingsRepository:
+    """Create the SQLite repository for Elo snapshots and run audits."""
+    return SqliteRatingsRepository(settings.db_path)
+
+
 def build_db_info_use_case(context: AppContext) -> GetDbInfoUseCase:
     """Wire the read-only database summary use case."""
     settings = context.settings
     repository = build_match_repository(settings)
-    return GetDbInfoUseCase(repository=repository, db_path=str(settings.db_path))
+    return GetDbInfoUseCase(
+        repository=repository,
+        ratings=build_ratings_repository(settings),
+        db_path=str(settings.db_path),
+    )
+
+
+def build_ratings_use_case(context: AppContext) -> ComputeRatingsUseCase:
+    """Wire the Elo use case: repository for matches + snapshots, system clock."""
+    settings = context.settings
+    repository = build_match_repository(settings)
+    return ComputeRatingsUseCase(
+        matches=repository,
+        ratings=build_ratings_repository(settings),
+        clock=SystemClock(),
+    )

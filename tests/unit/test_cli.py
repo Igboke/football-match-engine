@@ -1,13 +1,19 @@
 """CLI surface: commands exist, stubs fail loudly, real commands work offline."""
 
+import json
+import sqlite3
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from match_engine.adapters.persistence.sqlite import SqliteMatchRepository
+from match_engine.application.dtos import IngestRecord, IngestStatus
 from match_engine.cli import app
 from match_engine.config.settings import get_settings
+from match_engine.domain.models import League, Match, Odds, Season, make_match_id
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
@@ -22,7 +28,57 @@ ALL_COMMANDS = (
     "backtest",
     "version",
 )
-STUB_COMMANDS = ("ratings", "train", "context", "predict", "backtest")
+STUB_COMMANDS = ("train", "context", "predict", "backtest")
+
+
+def _seed_database(data_dir: Path) -> None:
+    repository = SqliteMatchRepository(data_dir / "match_engine.db")
+    repository.migrate()
+    league = League(code="E0", name="English Premier League", country="England")
+    season = Season(label="2023/24", code="2324")
+    matches = (
+        Match(
+            match_id=make_match_id("E0", "2023/24", date(2023, 8, 12), "Arsenal", "Chelsea"),
+            league_code="E0",
+            season="2023/24",
+            match_date=date(2023, 8, 12),
+            home_team="Arsenal",
+            away_team="Chelsea",
+            home_goals=2,
+            away_goals=0,
+            odds=Odds(2.0, 3.4, 4.1),
+            odds_source="B365",
+        ),
+        Match(
+            match_id=make_match_id("E0", "2023/24", date(2023, 8, 19), "Chelsea", "Liverpool"),
+            league_code="E0",
+            season="2023/24",
+            match_date=date(2023, 8, 19),
+            home_team="Chelsea",
+            away_team="Liverpool",
+            home_goals=1,
+            away_goals=1,
+            odds=Odds(2.5, 3.2, 2.9),
+            odds_source="B365",
+        ),
+    )
+    repository.save_season(
+        league,
+        season,
+        matches,
+        IngestRecord(
+            league_code="E0",
+            season="2023/24",
+            source_url="https://example.test/2324/E0.csv",
+            file_sha256="a" * 64,
+            byte_size=100,
+            row_count=2,
+            missing_odds_rows=0,
+            status=IngestStatus.COMPLETED,
+            fetched_at=datetime(2026, 12, 24, 12, 0, tzinfo=UTC),
+            error=None,
+        ),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -78,9 +134,10 @@ def test_db_info_creates_migrated_database_and_reports_empty_state(
     result = runner.invoke(app, ["db-info"])
 
     assert result.exit_code == 0, result.output
-    assert "Schema version: 1" in result.output
+    assert "Schema version: 2" in result.output
     assert "Matches: 0" in result.output
     assert "No matches ingested yet." in result.output
+    assert "Latest Elo run: none" in result.output
     assert (_isolated_settings / "match_engine.db").exists()
 
 
@@ -90,3 +147,85 @@ def test_ingest_unknown_league_fails_fast_with_actionable_message() -> None:
     assert result.exit_code == 1
     assert "unknown league code: XX" in result.output
     assert "E0" in result.output
+
+
+def test_ratings_help_documents_options() -> None:
+    result = runner.invoke(app, ["ratings", "--help"])
+
+    assert result.exit_code == 0
+    for option in ("--top", "--k-factor", "--home-advantage", "--season-regression", "--mov"):
+        assert option in result.output
+
+
+def test_ratings_on_empty_database_reports_actionable_error() -> None:
+    result = runner.invoke(app, ["ratings"])
+
+    assert result.exit_code == 1
+    assert "no matches stored" in result.output
+    assert "match-engine ingest" in result.output
+
+
+def test_ratings_prints_report_and_records_run(_isolated_settings: Path) -> None:
+    _seed_database(_isolated_settings)
+
+    result = runner.invoke(app, ["ratings", "--top", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "Computed Elo ratings: 2 matches -> 4 snapshots, 3 teams, 0 season regressions"
+        in result.output
+    )
+    assert (
+        "Config: K=20, home_advantage=60, season_regression=0.25, margin_of_victory=True"
+        in result.output
+    )
+    assert "Highest:" in result.output
+    assert "Lowest:" in result.output
+    assert "E0 top 2 of 3 teams (final rating):" in result.output
+    assert "Arsenal" in result.output
+
+    info = runner.invoke(app, ["db-info"])
+    assert info.exit_code == 0, info.output
+    assert "Schema version: 2" in info.output
+    assert "Latest Elo run:" in info.output
+    assert "2 matches, 4 snapshots" in info.output
+    assert '"k_factor": 20.0' in info.output
+
+
+def test_ratings_accepts_overrides_and_validates_them(_isolated_settings: Path) -> None:
+    _seed_database(_isolated_settings)
+
+    result = runner.invoke(
+        app,
+        [
+            "ratings",
+            "--k-factor",
+            "40",
+            "--home-advantage",
+            "0",
+            "--season-regression",
+            "0.5",
+            "--no-mov",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "Config: K=40, home_advantage=0, season_regression=0.5, margin_of_victory=False"
+        in result.output
+    )
+    conn = sqlite3.connect(_isolated_settings / "match_engine.db")
+    try:
+        row = conn.execute("SELECT config_json FROM elo_runs ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    config = json.loads(row[0])
+    assert config["k_factor"] == 40.0
+    assert config["home_advantage"] == 0.0
+    assert config["season_regression"] == 0.5
+    assert config["margin_of_victory"] is False
+
+    bad = runner.invoke(app, ["ratings", "--k-factor", "-1"])
+    assert bad.exit_code == 1
+    assert "k_factor must be >= 0" in bad.output

@@ -8,12 +8,14 @@ ingest can never leave partial rows behind.
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from match_engine.adapters.persistence.migrations import MIGRATIONS
-from match_engine.application.dtos import IngestRecord, IngestStatus, MatchCount
-from match_engine.domain.models import League, Match, Season
+from match_engine.application.dtos import EloRun, IngestRecord, IngestStatus, MatchCount
+from match_engine.domain.elo import EloSnapshot, Side
+from match_engine.domain.models import League, Match, Odds, Season
 
 _UPSERT_MATCH_SQL = """
 INSERT INTO matches (
@@ -52,6 +54,18 @@ INSERT INTO ingest_log (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
+_INSERT_RATING_SQL = """
+INSERT INTO ratings (
+    match_id, team, side, league_code, season, match_date,
+    rating_before, rating_after, rating_change, matches_played
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_ELO_SNAPSHOT_COLUMNS = """
+match_id, team, side, league_code, season, match_date,
+rating_before, rating_after, rating_change, matches_played
+"""
+
 
 @contextmanager
 def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
@@ -62,6 +76,14 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
         conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
 
 
 class SqliteMatchRepository:
@@ -75,11 +97,7 @@ class SqliteMatchRepository:
         return self._db_path
 
     def _connect(self) -> sqlite3.Connection:
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self._db_path, timeout=30.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        return _connect(self._db_path)
 
     def migrate(self) -> None:
         with closing(self._connect()) as conn:
@@ -201,6 +219,16 @@ class SqliteMatchRepository:
             ).fetchall()
         return tuple(_row_to_ingest_record(row) for row in rows)
 
+    def all_matches(self) -> tuple[Match, ...]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM matches
+                ORDER BY match_date, league_code, match_id
+                """
+            ).fetchall()
+        return tuple(_row_to_match(row) for row in rows)
+
     @staticmethod
     def _insert_ingest(conn: sqlite3.Connection, record: IngestRecord) -> None:
         conn.execute(
@@ -218,6 +246,87 @@ class SqliteMatchRepository:
                 record.error,
             ),
         )
+
+
+class SqliteRatingsRepository:
+    """Stores Elo snapshots and computation audit rows in SQLite."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def replace_ratings(
+        self,
+        snapshots: Sequence[EloSnapshot],
+        *,
+        computed_at: datetime,
+        config_json: str,
+        match_count: int,
+    ) -> None:
+        rows = [
+            (
+                snapshot.match_id,
+                snapshot.team,
+                snapshot.side.value,
+                snapshot.league_code,
+                snapshot.season,
+                snapshot.match_date.isoformat(),
+                snapshot.rating_before,
+                snapshot.rating_after,
+                snapshot.rating_change,
+                snapshot.matches_played,
+            )
+            for snapshot in snapshots
+        ]
+        with closing(_connect(self._db_path)) as conn, _transaction(conn):
+            conn.execute("DELETE FROM ratings")
+            conn.executemany(_INSERT_RATING_SQL, rows)
+            conn.execute(
+                """
+                INSERT INTO elo_runs(computed_at, config_json, match_count, snapshot_count)
+                VALUES (?, ?, ?, ?)
+                """,
+                (computed_at.isoformat(), config_json, match_count, len(snapshots)),
+            )
+
+    def latest_elo_run(self) -> EloRun | None:
+        with closing(_connect(self._db_path)) as conn:
+            row = conn.execute("SELECT * FROM elo_runs ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None:
+            return None
+        return EloRun(
+            id=int(row["id"]),
+            computed_at=datetime.fromisoformat(row["computed_at"]),
+            config_json=str(row["config_json"]),
+            match_count=int(row["match_count"]),
+            snapshot_count=int(row["snapshot_count"]),
+        )
+
+    def elo_snapshots(self, league_code: str | None = None) -> tuple[EloSnapshot, ...]:
+        with closing(_connect(self._db_path)) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {_ELO_SNAPSHOT_COLUMNS}
+                FROM ratings
+                WHERE (? IS NULL OR league_code = ?)
+                ORDER BY match_date, league_code, match_id,
+                         CASE side WHEN 'home' THEN 0 ELSE 1 END
+                """,
+                (league_code, league_code),
+            ).fetchall()
+        return tuple(_row_to_snapshot(row) for row in rows)
+
+    def rating_before(self, league_code: str, team: str, before: date) -> float | None:
+        with closing(_connect(self._db_path)) as conn:
+            row = conn.execute(
+                """
+                SELECT rating_after FROM ratings
+                WHERE league_code = ? AND team = ? AND match_date < ?
+                ORDER BY match_date DESC, rowid DESC
+                LIMIT 1
+                """,
+                (league_code, team, before.isoformat()),
+            ).fetchone()
+        return float(row["rating_after"]) if row is not None else None
 
 
 def _match_to_row(match: Match, *, ingested_at: str) -> tuple[object, ...]:
@@ -245,6 +354,61 @@ def _match_to_row(match: Match, *, ingested_at: str) -> tuple[object, ...]:
         match.shots_on_target_away,
         ingested_at,
     )
+
+
+def _row_to_match(row: sqlite3.Row) -> Match:
+    avg_home = _optional_float(row["avg_odds_home"])
+    avg_draw = _optional_float(row["avg_odds_draw"])
+    avg_away = _optional_float(row["avg_odds_away"])
+    average = (
+        Odds(avg_home, avg_draw, avg_away)
+        if avg_home is not None or avg_draw is not None or avg_away is not None
+        else None
+    )
+    return Match(
+        match_id=str(row["match_id"]),
+        league_code=str(row["league_code"]),
+        season=str(row["season"]),
+        match_date=date.fromisoformat(str(row["match_date"])),
+        home_team=str(row["home_team"]),
+        away_team=str(row["away_team"]),
+        home_goals=int(row["home_goals"]),
+        away_goals=int(row["away_goals"]),
+        odds=Odds(
+            home=_optional_float(row["odds_home"]),
+            draw=_optional_float(row["odds_draw"]),
+            away=_optional_float(row["odds_away"]),
+        ),
+        odds_source=str(row["odds_source"]),
+        average_odds=average,
+        shots_home=_optional_int(row["shots_home"]),
+        shots_away=_optional_int(row["shots_away"]),
+        shots_on_target_home=_optional_int(row["shots_on_target_home"]),
+        shots_on_target_away=_optional_int(row["shots_on_target_away"]),
+    )
+
+
+def _row_to_snapshot(row: sqlite3.Row) -> EloSnapshot:
+    return EloSnapshot(
+        match_id=str(row["match_id"]),
+        league_code=str(row["league_code"]),
+        season=str(row["season"]),
+        match_date=date.fromisoformat(str(row["match_date"])),
+        team=str(row["team"]),
+        side=Side(str(row["side"])),
+        rating_before=float(row["rating_before"]),
+        rating_after=float(row["rating_after"]),
+        rating_change=float(row["rating_change"]),
+        matches_played=int(row["matches_played"]),
+    )
+
+
+def _optional_float(value: Any) -> float | None:
+    return float(value) if value is not None else None
+
+
+def _optional_int(value: Any) -> int | None:
+    return int(value) if value is not None else None
 
 
 def _row_to_ingest_record(row: sqlite3.Row) -> IngestRecord:

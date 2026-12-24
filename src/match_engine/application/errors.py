@@ -15,3 +15,7 @@ class ParseError(ApplicationError):
 
 class SelectionError(ApplicationError):
     """The requested leagues or seasons are not present in the configuration."""
+
+
+class DataNotIngestedError(ApplicationError):
+    """An operation needs stored matches, but the database has none yet."""

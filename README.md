@@ -7,10 +7,10 @@ layer that turns team news into a small structured signal, a prediction
 pipeline with confidence tiers, and an honest backtest against historical
 bookmaker odds.
 
-> **Status: Phase 1 — data pipeline complete.** Historical results and
-> bookmaker odds for 5 leagues and 10 seasons (17,937 matches) can be ingested
-> resumably into SQLite and inspected with `match-engine db-info`. Remaining
-> commands exist as stubs until their phase lands.
+> **Status: Phase 2 — Elo ratings complete.** Resumable ingestion of 50
+> league-seasons (17,937 matches) and a from-scratch Elo engine
+> (`match-engine ratings`, 35,874 chronological snapshots with the exact config
+> audited) are live. Remaining commands exist as stubs until their phase lands.
 
 ## What it will do
 
@@ -50,15 +50,23 @@ database at `data/match_engine.db`. It fetches only what is missing, retries
 transient network errors with backoff, caches completed downloads atomically,
 and upserts matches with deterministic IDs, so re-running is cheap and safe.
 
-## Planned usage
+Running `match-engine ratings` replays every stored match in chronological
+order (ordered by date, league, match ID) and stores pre- and post-match Elo
+snapshots per team plus an audit row with the exact configuration. Defaults:
+K=20, 60-point home advantage, 25% seasonal regression toward 1500, and a
+goal-margin multiplier; override them with `--k-factor`, `--home-advantage`,
+`--season-regression`, and `--mov`/`--no-mov`. Ratings are computed separately
+per league so leagues never influence each other.
+
+## Usage
 
 ```bash
 uv sync                         # create the environment from the lockfile
 cp .env.example .env            # optional: add an LLM key (works without one)
 
 uv run match-engine ingest      # ✅ Phase 1: download + load match data
-uv run match-engine db-info     # ✅ Phase 1: show DB counts and ingest history
-uv run match-engine ratings     # Phase 2: build Elo snapshots
+uv run match-engine db-info     # ✅ Phase 1-2: DB counts, ingest log, latest Elo run
+uv run match-engine ratings     # ✅ Phase 2: build chronological Elo snapshots
 uv run match-engine train       # Phase 3: walk-forward training + calibration
 uv run match-engine backtest    # Phase 6: out-of-sample report per league
 uv run match-engine predict --fixtures fixtures.csv   # Phase 5: ranked sheet
@@ -98,7 +106,7 @@ domain or application layers import anything they shouldn't.
 
 - [x] Phase 0 — foundations and skeleton
 - [x] Phase 1 — data pipeline
-- [ ] Phase 2 — Elo ratings
+- [x] Phase 2 — Elo ratings
 - [ ] Phase 3 — logistic regression and calibration
 - [ ] Phase 4 — LLM research layer
 - [ ] Phase 5 — prediction pipeline

@@ -11,3 +11,7 @@ class InvalidMatchError(DomainError):
 
 class InvalidOddsError(DomainError):
     """Odds must be finite decimals greater than 1.0 (or missing)."""
+
+
+class InvalidEloConfigError(DomainError):
+    """An Elo configuration parameter is outside its valid range."""

@@ -6,15 +6,17 @@ Protocols, so tests can pass lightweight fakes and I/O details stay swappable.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 
 from match_engine.application.dtos import (
+    EloRun,
     IngestRecord,
     MatchCount,
     RawDownload,
     SeasonParseResult,
 )
+from match_engine.domain.elo import EloSnapshot
 from match_engine.domain.models import League, Match, Season
 
 
@@ -87,4 +89,35 @@ class MatchRepository(Protocol):
 
     def recent_ingests(self, limit: int = 20) -> tuple[IngestRecord, ...]:
         """Return the newest ingest-log entries first."""
+        ...
+
+    def all_matches(self) -> tuple[Match, ...]:
+        """Return every stored match ordered by date, league, and match_id."""
+        ...
+
+
+class RatingsRepository(Protocol):
+    """Persistence boundary for Elo snapshots and computation runs."""
+
+    def replace_ratings(
+        self,
+        snapshots: Sequence[EloSnapshot],
+        *,
+        computed_at: datetime,
+        config_json: str,
+        match_count: int,
+    ) -> None:
+        """Atomically replace all snapshots and append a run audit row."""
+        ...
+
+    def latest_elo_run(self) -> EloRun | None:
+        """Return the newest Elo computation audit row, if any."""
+        ...
+
+    def elo_snapshots(self, league_code: str | None = None) -> tuple[EloSnapshot, ...]:
+        """Return snapshots in match order, optionally limited to one league."""
+        ...
+
+    def rating_before(self, league_code: str, team: str, before: date) -> float | None:
+        """Return the team's latest post-match rating strictly before ``before``."""
         ...

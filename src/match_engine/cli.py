@@ -4,20 +4,25 @@ Thin delivery layer: parse arguments, invoke one wired use case, render the
 result. Business logic, SQL, and HTTP belong in the layers below.
 """
 
+from dataclasses import replace
 from importlib.metadata import version as package_version
 from typing import Annotated
 
 import typer
 
 from match_engine.application.errors import ApplicationError
+from match_engine.application.use_cases.compute_ratings import ComputeRatingsReport
 from match_engine.application.use_cases.ingest import IngestReport, OutcomeStatus
 from match_engine.composition import (
     AppContext,
     build_context,
     build_db_info_use_case,
     build_ingest_use_case,
+    build_ratings_use_case,
 )
 from match_engine.config.settings import get_settings
+from match_engine.domain.elo import EloConfig, TeamRating
+from match_engine.domain.errors import DomainError
 from match_engine.logging_setup import configure_logging
 
 app = typer.Typer(
@@ -162,13 +167,101 @@ def db_info(ctx: typer.Context) -> None:
             if record.error:
                 line += f"  error={record.error}"
             typer.echo(line)
+    if info.latest_elo_run is None:
+        typer.echo("Latest Elo run: none (run 'match-engine ratings').")
+    else:
+        run = info.latest_elo_run
+        when = run.computed_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        typer.echo("")
+        typer.echo(
+            f"Latest Elo run: {when} — {run.match_count} matches, {run.snapshot_count} snapshots"
+        )
+        typer.echo(f"  config: {run.config_json}")
 
 
 @app.command()
-def ratings(ctx: typer.Context) -> None:
-    """Compute Elo ratings and store pre-match snapshots (Phase 2)."""
-    _context(ctx)
-    raise _not_implemented("ratings", phase=2)
+def ratings(
+    ctx: typer.Context,
+    top: Annotated[
+        int,
+        typer.Option("--top", min=1, help="How many teams to show per league."),
+    ] = 5,
+    k_factor: Annotated[
+        float | None,
+        typer.Option("--k-factor", help="Elo K-factor (default 20.0)."),
+    ] = None,
+    home_advantage: Annotated[
+        float | None,
+        typer.Option("--home-advantage", help="Home advantage in Elo points (default 60.0)."),
+    ] = None,
+    season_regression: Annotated[
+        float | None,
+        typer.Option(
+            "--season-regression",
+            help="Fraction pulled toward the initial mean at each season boundary (default 0.25).",
+        ),
+    ] = None,
+    margin_of_victory: Annotated[
+        bool | None,
+        typer.Option("--mov/--no-mov", help="Scale K by goal margin (default: on)."),
+    ] = None,
+) -> None:
+    """Compute Elo ratings from stored matches and save pre-match snapshots."""
+    context = _context(ctx)
+    default = EloConfig()
+    try:
+        config = replace(
+            default,
+            k_factor=default.k_factor if k_factor is None else k_factor,
+            home_advantage=default.home_advantage if home_advantage is None else home_advantage,
+            season_regression=(
+                default.season_regression if season_regression is None else season_regression
+            ),
+            margin_of_victory=(
+                default.margin_of_victory if margin_of_victory is None else margin_of_victory
+            ),
+        )
+        report = build_ratings_use_case(context).run(config)
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_ratings_report(report, top=top)
+
+
+def _render_ratings_report(report: ComputeRatingsReport, *, top: int) -> None:
+    cfg = report.config
+    typer.echo(
+        f"Computed Elo ratings: {report.match_count} matches -> "
+        f"{report.snapshot_count} snapshots, {report.team_count} teams, "
+        f"{report.seasons_regressed} season regressions"
+    )
+    typer.echo(
+        f"Config: K={cfg.k_factor:g}, home_advantage={cfg.home_advantage:g}, "
+        f"season_regression={cfg.season_regression:g}, "
+        f"margin_of_victory={cfg.margin_of_victory}, initial_rating={cfg.initial_rating:g}"
+    )
+    if report.highest is not None:
+        peak = report.highest
+        typer.echo(
+            f"Highest: {peak.rating_after:.2f} {peak.team} "
+            f"({peak.league_code}, {peak.match_date.isoformat()})"
+        )
+    if report.lowest is not None:
+        trough = report.lowest
+        typer.echo(
+            f"Lowest: {trough.rating_after:.2f} {trough.team} "
+            f"({trough.league_code}, {trough.match_date.isoformat()})"
+        )
+    by_league: dict[str, list[TeamRating]] = {}
+    for rating in report.final_ratings:
+        by_league.setdefault(rating.league_code, []).append(rating)
+    for league_code in sorted(by_league):
+        rows = sorted(by_league[league_code], key=lambda row: (-row.rating, row.team))
+        typer.echo("")
+        typer.echo(f"{league_code} top {min(top, len(rows))} of {len(rows)} teams (final rating):")
+        for rank, row in enumerate(rows[:top], start=1):
+            typer.echo(
+                f"  {rank:>2}. {row.team:<26} {row.rating:8.2f}  ({row.matches_played} matches)"
+            )
 
 
 @app.command()
