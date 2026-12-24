@@ -1,0 +1,72 @@
+"""SQL migrations, applied in ascending version order.
+
+Each migration is a tuple of individual SQL statements so it can run inside an
+explicit transaction together with its ``schema_migrations`` row. Never edit an
+applied migration; add a new version instead.
+"""
+
+MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (
+        1,
+        (
+            """
+            CREATE TABLE leagues (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                country TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE seasons (
+                league_code TEXT NOT NULL REFERENCES leagues(code),
+                season TEXT NOT NULL,
+                PRIMARY KEY (league_code, season)
+            )
+            """,
+            """
+            CREATE TABLE matches (
+                match_id TEXT PRIMARY KEY,
+                league_code TEXT NOT NULL,
+                season TEXT NOT NULL,
+                match_date TEXT NOT NULL,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                home_goals INTEGER NOT NULL CHECK (home_goals >= 0),
+                away_goals INTEGER NOT NULL CHECK (away_goals >= 0),
+                odds_home REAL,
+                odds_draw REAL,
+                odds_away REAL,
+                odds_source TEXT NOT NULL,
+                avg_odds_home REAL,
+                avg_odds_draw REAL,
+                avg_odds_away REAL,
+                shots_home INTEGER,
+                shots_away INTEGER,
+                shots_on_target_home INTEGER,
+                shots_on_target_away INTEGER,
+                ingested_at TEXT NOT NULL,
+                FOREIGN KEY (league_code, season)
+                    REFERENCES seasons(league_code, season)
+            )
+            """,
+            "CREATE INDEX idx_matches_league_date ON matches(league_code, match_date)",
+            "CREATE INDEX idx_matches_season ON matches(league_code, season)",
+            """
+            CREATE TABLE ingest_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                league_code TEXT NOT NULL,
+                season TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                file_sha256 TEXT,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                row_count INTEGER NOT NULL DEFAULT 0,
+                missing_odds_rows INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+                fetched_at TEXT NOT NULL,
+                error TEXT
+            )
+            """,
+            "CREATE INDEX idx_ingest_lookup ON ingest_log(league_code, season, status)",
+        ),
+    ),
+)

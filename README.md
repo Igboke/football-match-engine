@@ -7,9 +7,10 @@ layer that turns team news into a small structured signal, a prediction
 pipeline with confidence tiers, and an honest backtest against historical
 bookmaker odds.
 
-> **Status: Phase 0 — foundations.** The repository currently contains the
-> project skeleton, configuration, and tooling. CLI commands exist but are
-> stubs until their phase lands.
+> **Status: Phase 1 — data pipeline complete.** Historical results and
+> bookmaker odds for 5 leagues and 10 seasons (17,937 matches) can be ingested
+> resumably into SQLite and inspected with `match-engine db-info`. Remaining
+> commands exist as stubs until their phase lands.
 
 ## What it will do
 
@@ -44,13 +45,19 @@ I/O; application use cases depend on interfaces, not implementations; adapters
 translate the outside world; `composition.py` wires everything together. Tests
 never touch the network.
 
+Running `match-engine ingest` writes raw CSVs under `data/raw/` and a SQLite
+database at `data/match_engine.db`. It fetches only what is missing, retries
+transient network errors with backoff, caches completed downloads atomically,
+and upserts matches with deterministic IDs, so re-running is cheap and safe.
+
 ## Planned usage
 
 ```bash
 uv sync                         # create the environment from the lockfile
 cp .env.example .env            # optional: add an LLM key (works without one)
 
-uv run match-engine ingest      # Phase 1: download + load match data
+uv run match-engine ingest      # ✅ Phase 1: download + load match data
+uv run match-engine db-info     # ✅ Phase 1: show DB counts and ingest history
 uv run match-engine ratings     # Phase 2: build Elo snapshots
 uv run match-engine train       # Phase 3: walk-forward training + calibration
 uv run match-engine backtest    # Phase 6: out-of-sample report per league
@@ -90,7 +97,7 @@ domain or application layers import anything they shouldn't.
 ## Roadmap
 
 - [x] Phase 0 — foundations and skeleton
-- [ ] Phase 1 — data pipeline
+- [x] Phase 1 — data pipeline
 - [ ] Phase 2 — Elo ratings
 - [ ] Phase 3 — logistic regression and calibration
 - [ ] Phase 4 — LLM research layer

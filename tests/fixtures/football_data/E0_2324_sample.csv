@@ -1,0 +1,9 @@
+Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR,HTHG,HTAG,B365H,B365D,B365A,AvgH,AvgD,AvgA,HS,AS,HST,AST
+E0,11/08/2023,20:00,Burnley,Man City,0,3,A,0,2,9.50,5.50,1.36,9.00,5.50,1.35,6,19,2,9
+E0,12/08/2023,15:00,Arsenal,Nott'm Forest,2,1,H,2,0,1.28,6.00,11.00,1.30,5.75,10.50,20,6,8,2
+E0,12/08/2023,15:00,Bournemouth,West Ham,1,1,D,1,0,2.30,3.50,3.20,2.35,3.50,3.10,14,12,4,5
+E0,13/08/2023,15:00,Chelsea,Liverpool,,,,,,,,,3.10,3.80,2.20,,,,
+E0,13/08/2023,15:00,Sheffield United,Crystal Palace,0,1,A,0,0,,,,3.60,4.60,3.30,10,14,3,4
+
+E0,not-a-date,15:00,Everton,Fulham,1,1,D,1,0,2.60,3.20,2.80,2.55,3.25,2.85,12,11,4,3
+E0,12/08/2023,15:00,Arsenal,Nott'm Forest,2,1,H,2,0,1.28,6.00,11.00,1.30,5.75,10.50,20,6,8,2

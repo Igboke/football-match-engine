@@ -1,0 +1,13 @@
+"""Domain-layer exceptions for invalid values."""
+
+
+class DomainError(Exception):
+    """Base class for invalid domain values."""
+
+
+class InvalidMatchError(DomainError):
+    """A match value object violates a domain invariant."""
+
+
+class InvalidOddsError(DomainError):
+    """Odds must be finite decimals greater than 1.0 (or missing)."""
