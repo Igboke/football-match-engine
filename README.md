@@ -217,3 +217,6 @@ end-to-end on isolated temp data, and the layered-architecture import guard.
 - [x] Phase 5 — prediction pipeline
 - [x] Phase 6 — backtest and evaluation
 - [x] Phase 7 — `TRADEOFFS.md`, architecture overview, and final write-up
+- [ ] Phase 8 (proposed) — settle stored predictions against results and
+  measure base-vs-context delta; see
+  [`docs/designs/prediction-settlement.md`](docs/designs/prediction-settlement.md)

@@ -48,11 +48,18 @@ from match_engine.config.leagues import load_leagues_config
 from match_engine.config.settings import Settings, get_settings
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class AppContext:
     """Everything a CLI command needs, wired and ready."""
 
     settings: Settings
+    _matches: SqliteMatchRepository | None = None
+
+    def match_repository(self) -> SqliteMatchRepository:
+        """Return one migrated match repository shared by this command run."""
+        if self._matches is None:
+            self._matches = build_match_repository(self.settings)
+        return self._matches
 
 
 def build_context(settings: Settings | None = None) -> AppContext:
@@ -85,7 +92,7 @@ def build_ingest_use_case(context: AppContext) -> IngestUseCase:
     return IngestUseCase(
         source=source,
         parser=parser,
-        repository=build_match_repository(settings),
+        repository=context.match_repository(),
         clock=SystemClock(),
         leagues=config.leagues,
         seasons=config.seasons,
@@ -100,9 +107,8 @@ def build_ratings_repository(settings: Settings) -> SqliteRatingsRepository:
 def build_db_info_use_case(context: AppContext) -> GetDbInfoUseCase:
     """Wire the read-only database summary use case."""
     settings = context.settings
-    repository = build_match_repository(settings)
     return GetDbInfoUseCase(
-        repository=repository,
+        repository=context.match_repository(),
         ratings=build_ratings_repository(settings),
         db_path=str(settings.db_path),
     )
@@ -111,9 +117,8 @@ def build_db_info_use_case(context: AppContext) -> GetDbInfoUseCase:
 def build_ratings_use_case(context: AppContext) -> ComputeRatingsUseCase:
     """Wire the Elo use case: repository for matches + snapshots, system clock."""
     settings = context.settings
-    repository = build_match_repository(settings)
     return ComputeRatingsUseCase(
-        matches=repository,
+        matches=context.match_repository(),
         ratings=build_ratings_repository(settings),
         clock=SystemClock(),
     )
@@ -123,7 +128,7 @@ def build_train_model_use_case(context: AppContext) -> TrainModelUseCase:
     """Wire walk-forward training with SQLite, sklearn, joblib, and reports."""
     settings = context.settings
     return TrainModelUseCase(
-        matches=build_match_repository(settings),
+        matches=context.match_repository(),
         ratings=build_ratings_repository(settings),
         trainer=SklearnModelTrainer(),
         store=JoblibModelStore(settings.artifacts_dir),
@@ -140,9 +145,12 @@ def build_evaluate_model_use_case(context: AppContext) -> EvaluateModelUseCase:
     )
 
 
-def build_context_signal_repository(settings: Settings) -> SqliteContextSignalRepository:
+def build_context_signal_repository(
+    settings: Settings, *, matches: SqliteMatchRepository | None = None
+) -> SqliteContextSignalRepository:
     """Ensure the schema is current and return the signal cache repository."""
-    SqliteMatchRepository(settings.db_path).migrate()
+    if matches is None:
+        build_match_repository(settings)
     return SqliteContextSignalRepository(settings.db_path)
 
 
@@ -179,14 +187,17 @@ def build_research_context_use_case(context: AppContext) -> ResearchContextUseCa
     settings = context.settings
     return ResearchContextUseCase(
         news=RssNewsProvider(raw_dir=settings.raw_dir / "news"),
-        signals=build_context_signal_repository(settings),
+        signals=build_context_signal_repository(settings, matches=context.match_repository()),
         scorer=build_context_scorer(settings),
     )
 
 
-def build_prediction_repository(settings: Settings) -> SqlitePredictionRepository:
+def build_prediction_repository(
+    settings: Settings, *, matches: SqliteMatchRepository | None = None
+) -> SqlitePredictionRepository:
     """Ensure schema v4 is applied and return the prediction repository."""
-    SqliteMatchRepository(settings.db_path).migrate()
+    if matches is None:
+        build_match_repository(settings)
     return SqlitePredictionRepository(settings.db_path)
 
 
@@ -195,11 +206,11 @@ def build_predict_use_case(context: AppContext, *, fixtures_path: Path) -> Predi
     settings = context.settings
     return PredictUseCase(
         fixtures=FileFixtureSource(fixtures_path),
-        matches=build_match_repository(settings),
+        matches=context.match_repository(),
         ratings=build_ratings_repository(settings),
         models=JoblibModelStore(settings.artifacts_dir),
         context=build_research_context_use_case(context),
-        predictions=build_prediction_repository(settings),
+        predictions=build_prediction_repository(settings, matches=context.match_repository()),
         reports=FilePredictionReportWriter(settings.reports_dir),
         clock=SystemClock(),
         logger=StructlogLogger(),
@@ -247,7 +258,7 @@ def build_backtest_use_case(context: AppContext) -> BacktestUseCase:
     """Wire the Phase 6 backtest around SQLite, sklearn, joblib, and reports."""
     settings = context.settings
     return BacktestUseCase(
-        matches=build_match_repository(settings),
+        matches=context.match_repository(),
         ratings=build_ratings_repository(settings),
         trainer=SklearnModelTrainer(),
         store=JoblibModelStore(settings.artifacts_dir),

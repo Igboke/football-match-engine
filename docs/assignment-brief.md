@@ -1,5 +1,8 @@
 # AI Engineering Path
 
+> This is the original project brief that shaped `match-engine`, kept for
+> provenance. The project's own overview is [`../README.md`](../README.md).
+
 ## Read This First
 
 AI engineering is not 'prompt engineering'. Writing better prompts is a skill, but it is not engineering. If your mental model of AI engineering is about connecting to the OpenAI API and sending prompts, you're in the wrong place.

@@ -203,7 +203,8 @@ fixtures non-empty → latest model artifact loads and matches metadata features
 → stored matches non-empty and every fixture league known → Elo run exists.
 
 Per fixture it looks up each team's latest Elo strictly before kickoff, builds
-the same 12-value leak-free feature vector with `build_fixture_feature_row`
+the same leak-free feature vector (the model's 8 kept features within the
+12-slot feature schema) with `build_fixture_feature_row`
 (strictly earlier same-league matches; `data_as_of` records latest replayed
 match date), gets base H/D/A probabilities from the calibrated model, runs the
 cached research-context path, applies the bounded adjustment, assigns a fixed
@@ -308,5 +309,8 @@ deployment, database servers/ORMs, and hyperparameter/θ tuning on evaluation
 data. Productionizing would prioritize timestamped closing-line odds, a
 historical news archive for an LLM ablation, tail-calibration/model improvements
 with pre-registered prospective tests, drift monitoring, scheduled
-retrain/evaluation jobs, and only then staking/bankroll policy. Details and
-evidence are in [`../TRADEOFFS.md`](../TRADEOFFS.md).
+retrain/evaluation jobs, and only then staking/bankroll policy. Closing the
+loop on stored predictions (settling them against results and measuring the
+base-vs-context delta) is designed but not implemented; see
+[`designs/prediction-settlement.md`](designs/prediction-settlement.md).
+Details and evidence are in [`../TRADEOFFS.md`](../TRADEOFFS.md).

@@ -33,12 +33,12 @@ from match_engine.application.errors import (
     BacktestReproductionError,
     DataNotIngestedError,
     ModelArtifactError,
-    ModelNotTrainedError,
     RatingsNotComputedError,
     SelectionError,
     TrainingDataError,
     UnknownLeagueError,
 )
+from match_engine.application.model_artifacts import load_latest_validated_model
 from match_engine.application.ports import (
     BacktestReportWriter,
     Clock,
@@ -422,25 +422,7 @@ class BacktestUseCase:
         return BacktestRunReport(report=report, paths=paths)
 
     def _load_metadata(self) -> ModelRunMetadata:
-        stored = self._store.latest_run()
-        if stored is None:
-            raise ModelNotTrainedError(
-                "no trained model found; run 'match-engine train' before backtest"
-            )
-        run_id = stored.metadata.run_id
-        try:
-            model = self._store.load_model(run_id)
-        except Exception as exc:  # noqa: BLE001 - wrap any artifact read failure
-            raise ModelArtifactError(
-                f"could not load model artifact for run {run_id} "
-                f"({exc}); retrain with 'match-engine train'"
-            ) from exc
-        if tuple(model.feature_names) != stored.metadata.feature_names:
-            raise ModelArtifactError(
-                f"model artifact for run {run_id} has features "
-                f"{tuple(model.feature_names)!r}, expected "
-                f"{stored.metadata.feature_names!r}; retrain with 'match-engine train'"
-            )
+        stored, _model = load_latest_validated_model(self._store, command="backtest")
         return stored.metadata
 
     def _check_reproduction(

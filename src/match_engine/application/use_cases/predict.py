@@ -17,10 +17,10 @@ from match_engine.application.errors import (
     DataNotIngestedError,
     FixtureInputError,
     ModelArtifactError,
-    ModelNotTrainedError,
     RatingsNotComputedError,
     UnknownLeagueError,
 )
+from match_engine.application.model_artifacts import load_latest_validated_model
 from match_engine.application.ports import (
     Clock,
     FixtureSource,
@@ -121,12 +121,7 @@ class PredictUseCase:
                 "date, league, home_team, away_team"
             )
 
-        stored = self._models.latest_run()
-        if stored is None:
-            raise ModelNotTrainedError(
-                "no trained model found; run 'match-engine train' before predict"
-            )
-        model = self._load_model(stored.metadata.run_id, stored.metadata.feature_names)
+        stored, model = load_latest_validated_model(self._models, command="predict")
 
         matches = self._matches.all_matches()
         if not matches:
@@ -257,22 +252,6 @@ class PredictUseCase:
         )
         json_path, csv_path = self._reports.write(sheet)
         return PredictReport(sheet=sheet, json_path=json_path, csv_path=csv_path)
-
-    def _load_model(self, run_id: str, feature_names: tuple[str, ...]) -> TrainedModel:
-        try:
-            model = self._models.load_model(run_id)
-        except Exception as exc:  # noqa: BLE001 - wrap any artifact read failure
-            raise ModelArtifactError(
-                f"could not load model artifact for run {run_id} "
-                f"({exc}); retrain with 'match-engine train'"
-            ) from exc
-        if tuple(model.feature_names) != tuple(feature_names):
-            raise ModelArtifactError(
-                f"model artifact for run {run_id} has features "
-                f"{tuple(model.feature_names)!r}, expected {tuple(feature_names)!r}; "
-                "retrain with 'match-engine train'"
-            )
-        return model
 
     def _base_probabilities(
         self, model: TrainedModel, resolved: list[_ResolvedFixture]
