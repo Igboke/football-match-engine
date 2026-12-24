@@ -128,3 +128,38 @@ def test_build_prediction_repository_migrates_to_v4(tmp_path: Path) -> None:
 
     assert isinstance(repository, SqlitePredictionRepository)
     assert SqliteMatchRepository(settings.db_path).schema_version() == 4
+
+
+def test_build_backtest_use_case_and_resolve_config(tmp_path: Path) -> None:
+    from match_engine.application.errors import SelectionError
+    from match_engine.application.use_cases.backtest import BacktestPolicy, BacktestUseCase
+    from match_engine.composition import (
+        build_backtest_use_case,
+        build_context,
+        resolve_backtest_config,
+    )
+
+    config_dir = Path(__file__).resolve().parents[2] / "config"
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path / "data",
+        config_dir=config_dir,
+    )
+    context = build_context(settings)
+
+    use_case = build_backtest_use_case(context)
+    assert isinstance(use_case, BacktestUseCase)
+    assert SqliteMatchRepository(settings.db_path).schema_version() == 4
+
+    resolved = resolve_backtest_config(
+        context,
+        league_codes=(" E0 ", "E0", ""),
+        season_inputs=("2324", "2024/25", "2324"),
+        policy=BacktestPolicy.VALUE,
+    )
+    assert resolved.league_codes == ("E0",)
+    assert resolved.season_labels == ("2023/24", "2024/25")
+    assert resolved.policy is BacktestPolicy.VALUE
+
+    with pytest.raises(SelectionError, match="unknown season"):
+        resolve_backtest_config(context, season_inputs=("1999/00",))

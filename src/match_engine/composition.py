@@ -24,13 +24,19 @@ from match_engine.adapters.persistence.sqlite import (
     SqlitePredictionRepository,
     SqliteRatingsRepository,
 )
+from match_engine.adapters.reporting.backtest import FileBacktestReportWriter
 from match_engine.adapters.reporting.predictions import FilePredictionReportWriter
 from match_engine.adapters.reporting.reliability import FileReportWriter
 from match_engine.adapters.system_clock import SystemClock
 from match_engine.adapters.system_info import SystemInfo
 from match_engine.adapters.system_logger import StructlogLogger
-from match_engine.application.errors import UnknownLlmProviderError
+from match_engine.application.errors import SelectionError, UnknownLlmProviderError
 from match_engine.application.ports import ContextScorer
+from match_engine.application.use_cases.backtest import (
+    BacktestConfig,
+    BacktestPolicy,
+    BacktestUseCase,
+)
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsUseCase
 from match_engine.application.use_cases.db_info import GetDbInfoUseCase
 from match_engine.application.use_cases.evaluate_model import EvaluateModelUseCase
@@ -197,4 +203,54 @@ def build_predict_use_case(context: AppContext, *, fixtures_path: Path) -> Predi
         reports=FilePredictionReportWriter(settings.reports_dir),
         clock=SystemClock(),
         logger=StructlogLogger(),
+    )
+
+
+def resolve_backtest_config(
+    context: AppContext,
+    *,
+    league_codes: tuple[str, ...] = (),
+    season_inputs: tuple[str, ...] = (),
+    policy: BacktestPolicy = BacktestPolicy.BOTH,
+) -> BacktestConfig:
+    """Resolve season labels/codes from config and build a backtest config."""
+    settings = context.settings
+    resolved_seasons: list[str] = []
+    if season_inputs:
+        config = load_leagues_config(settings.leagues_config_path)
+        labels = tuple(season.label for season in config.seasons)
+        labels_set = set(labels)
+        code_to_label = {season.code: season.label for season in config.seasons}
+        unknown: list[str] = []
+        for raw in season_inputs:
+            term = raw.strip()
+            if not term:
+                continue
+            if term in labels_set:
+                resolved_seasons.append(term)
+            elif term in code_to_label:
+                resolved_seasons.append(code_to_label[term])
+            else:
+                unknown.append(term)
+        if unknown:
+            raise SelectionError(
+                f"unknown season(s): {', '.join(unknown)} (configured: {', '.join(labels)})"
+            )
+    return BacktestConfig(
+        league_codes=tuple(dict.fromkeys(code.strip() for code in league_codes if code.strip())),
+        season_labels=tuple(dict.fromkeys(resolved_seasons)),
+        policy=policy,
+    )
+
+
+def build_backtest_use_case(context: AppContext) -> BacktestUseCase:
+    """Wire the Phase 6 backtest around SQLite, sklearn, joblib, and reports."""
+    settings = context.settings
+    return BacktestUseCase(
+        matches=build_match_repository(settings),
+        ratings=build_ratings_repository(settings),
+        trainer=SklearnModelTrainer(),
+        store=JoblibModelStore(settings.artifacts_dir),
+        reports=FileBacktestReportWriter(settings.reports_dir),
+        clock=SystemClock(),
     )

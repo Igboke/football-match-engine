@@ -4,6 +4,7 @@ Thin delivery layer: parse arguments, invoke one wired use case, render the
 result. Business logic, SQL, and HTTP belong in the layers below.
 """
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 from importlib.metadata import version as package_version
@@ -12,8 +13,18 @@ from typing import Annotated
 
 import typer
 
-from match_engine.application.dtos import ExperimentSummary, FoldSummary, ModelRunMetadata
+from match_engine.application.dtos import (
+    BacktestBettingGroup,
+    BettingSummary,
+    ExperimentSummary,
+    FoldSummary,
+    ModelRunMetadata,
+)
 from match_engine.application.errors import ApplicationError
+from match_engine.application.use_cases.backtest import (
+    BacktestPolicy,
+    BacktestRunReport,
+)
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsReport
 from match_engine.application.use_cases.ingest import IngestReport, OutcomeStatus
 from match_engine.application.use_cases.predict import (
@@ -25,6 +36,7 @@ from match_engine.application.use_cases.research_context import ResearchContextR
 from match_engine.application.use_cases.train_model import TrainModelConfig
 from match_engine.composition import (
     AppContext,
+    build_backtest_use_case,
     build_context,
     build_db_info_use_case,
     build_evaluate_model_use_case,
@@ -33,6 +45,7 @@ from match_engine.composition import (
     build_ratings_use_case,
     build_research_context_use_case,
     build_train_model_use_case,
+    resolve_backtest_config,
 )
 from match_engine.config.settings import get_settings
 from match_engine.domain.elo import EloConfig, TeamRating
@@ -48,7 +61,6 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 
-_NOT_IMPLEMENTED_EXIT_CODE = 2
 _COMMAND_FAILED_EXIT_CODE = 1
 
 
@@ -60,11 +72,6 @@ def _context(ctx: typer.Context) -> AppContext:
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"Error: {message}", err=True)
     return typer.Exit(code=_COMMAND_FAILED_EXIT_CODE)
-
-
-def _not_implemented(command: str, phase: int) -> typer.Exit:
-    typer.echo(f"'{command}' is not implemented yet (planned for Phase {phase}).")
-    return typer.Exit(code=_NOT_IMPLEMENTED_EXIT_CODE)
 
 
 @app.callback()
@@ -569,10 +576,159 @@ def _render_predict_report(report: PredictReport) -> None:
 
 
 @app.command()
-def backtest(ctx: typer.Context) -> None:
-    """Run the out-of-sample backtest and write reports (Phase 6)."""
-    _context(ctx)
-    raise _not_implemented("backtest", phase=6)
+def backtest(
+    ctx: typer.Context,
+    league: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--league",
+            "--leagues",
+            help="League code to evaluate (repeatable). Default: all stored leagues.",
+        ),
+    ] = None,
+    season: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--season",
+            "--seasons",
+            help="Season label or code to evaluate (repeatable). Default: all evaluable seasons.",
+        ),
+    ] = None,
+    policy: Annotated[
+        str,
+        typer.Option(
+            "--policy",
+            help="Betting policy: all (argmax every match), value (EV > theta), or both.",
+        ),
+    ] = "both",
+) -> None:
+    """Run the out-of-sample backtest and write reports."""
+    context = _context(ctx)
+    try:
+        selected_policy = BacktestPolicy(policy.strip().lower())
+    except ValueError as exc:
+        raise _fail(f"invalid --policy {policy!r}; choose 'all', 'value', or 'both'") from exc
+    try:
+        config = resolve_backtest_config(
+            context,
+            league_codes=tuple(league or ()),
+            season_inputs=tuple(season or ()),
+            policy=selected_policy,
+        )
+        run = build_backtest_use_case(context).run(config)
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_backtest_report(run)
+
+
+def _render_backtest_report(run: BacktestRunReport) -> None:
+    report = run.report
+    typer.echo(f"Backtest complete: {report.pooled.matches} matches, {len(report.folds)} folds")
+    typer.echo(
+        f"Model: run={report.model_run_id}, kind={report.model_kind}, "
+        f"calibration={report.model_calibration}, git={report.model_git_sha}"
+    )
+    typer.echo(
+        f"Policy: {report.policy}; value threshold theta={report.value_threshold:g}; "
+        f"threshold grid={', '.join(f'{value:g}' for value in report.threshold_grid)}; "
+        f"margin grid={', '.join(f'{value:g}' for value in report.margin_grid)}"
+    )
+    typer.echo(
+        "Scope: leagues="
+        + ",".join(report.league_codes)
+        + "; seasons="
+        + ",".join(report.season_labels)
+    )
+    typer.echo(
+        "Phase 3 reproducibility: "
+        + (
+            "matched saved fold/pooled metrics"
+            if report.reproduction_checked
+            else "not checked (filtered scope)"
+        )
+    )
+    typer.echo(
+        f"Model vs results (pooled): log_loss={report.pooled.log_loss:.5f}, "
+        f"brier={report.pooled.brier:.5f}, accuracy={report.pooled.accuracy:.4f}, "
+        f"ece={report.expected_calibration_error:.5f}, "
+        f"missing_odds={report.pooled.missing_odds}, "
+        f"avg_margin={_pct(report.pooled.average_margin)}"
+    )
+    if report.all_pooled is not None:
+        typer.echo("Policy all (pooled): " + _render_betting_summary(report.all_pooled))
+    if report.value_pooled is not None:
+        typer.echo(
+            f"Policy value theta={report.value_threshold:g} (pooled): "
+            + _render_betting_summary(report.value_pooled)
+        )
+        typer.echo("")
+        _render_betting_table(report.value_leagues, threshold=report.value_threshold)
+        typer.echo("")
+        typer.echo("Threshold sensitivity (pooled):")
+        for row in report.threshold_sensitivity:
+            typer.echo(f"  theta={row.threshold:.2f}  " + _render_betting_summary(row.summary))
+        typer.echo("Margin sensitivity (pooled, primary theta):")
+        for margin_row in report.margin_sensitivity:
+            typer.echo(
+                f"  margin={_pct(margin_row.margin)}  "
+                + _render_betting_summary(margin_row.summary)
+            )
+    elif report.all_pooled is not None:
+        typer.echo("")
+        _render_betting_table(report.all_leagues, threshold=None)
+    typer.echo("")
+    typer.echo(f"Summary report: {run.paths.summary_path}")
+    typer.echo("CSV reports: " + ", ".join(run.paths.csv_paths))
+    typer.echo("Charts: " + ", ".join(run.paths.png_paths))
+
+
+def _render_betting_summary(summary: BettingSummary) -> str:
+    return (
+        f"matches={summary.matches}, with_odds={summary.matches_with_odds}, "
+        f"missing_odds={summary.missing_odds}, bets={summary.bets}, "
+        f"hit_rate={_pct(summary.hit_rate)}, avg_odds={_optional(summary.average_odds, 4)}, "
+        f"profit={summary.profit:.2f}, roi={_pct(summary.roi)}, "
+        f"fair_roi={_pct(summary.fair_roi)}, "
+        f"ev_per_bet={_optional(summary.average_ev_offered, 4)}, "
+        f"fair_ev_per_bet={_optional(summary.average_ev_fair, 4)}, "
+        f"avg_margin={_pct(summary.average_margin)}, "
+        f"max_drawdown={summary.max_drawdown:.2f}, "
+        f"longest_losing_run={summary.longest_losing_run}"
+    )
+
+
+def _render_betting_table(
+    groups: Sequence[BacktestBettingGroup], *, threshold: float | None
+) -> None:
+    label = (
+        f"Value bets by league (theta={threshold:g}):"
+        if threshold is not None
+        else "All-predictions bets by league:"
+    )
+    typer.echo(label)
+    typer.echo(
+        f"  {'league':<8}{'matches':>8}{'missing':>8}{'bets':>6}{'hit_rate':>10}"
+        f"{'avg_odds':>10}{'roi':>9}{'ev/bet':>10}{'fair_roi':>10}"
+        f"{'max_dd':>8}{'longest':>8}"
+    )
+    for group in groups:
+        summary = group.summary
+        typer.echo(
+            f"  {group.key:<8}{summary.matches:>8}{summary.missing_odds:>8}"
+            f"{summary.bets:>6}{_pct(summary.hit_rate):>10}"
+            f"{_optional(summary.average_odds, 4):>10}{_pct(summary.roi):>9}"
+            f"{_optional(summary.average_ev_offered, 4):>10}"
+            f"{_pct(summary.fair_roi):>10}"
+            f"{summary.max_drawdown:>8.2f}{summary.longest_losing_run:>8}"
+        )
+
+
+def _optional(value: float | None, digits: int) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value * 100:.2f}%"
 
 
 @app.command()

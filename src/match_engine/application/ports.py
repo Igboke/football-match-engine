@@ -10,6 +10,8 @@ from datetime import date, datetime
 from typing import Protocol
 
 from match_engine.application.dtos import (
+    BacktestReport,
+    BacktestReportPaths,
     CalibrationMethod,
     EloRun,
     FixtureNews,
@@ -286,4 +288,12 @@ class OperationalLogger(Protocol):
 
     def warning(self, event: str, **fields: object) -> None:
         """Emit one warning event with structured fields."""
+        ...
+
+
+class BacktestReportWriter(Protocol):
+    """Writes markdown/CSV/PNG backtest reports to disk."""
+
+    def write(self, report: BacktestReport) -> BacktestReportPaths:
+        """Persist all report artifacts atomically and return their paths."""
         ...

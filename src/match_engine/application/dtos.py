@@ -1,11 +1,12 @@
 """Plain data transfer objects shared by use cases, ports, and adapters."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
-from match_engine.domain.models import Fixture, Match, NewsItem
+from match_engine.domain.models import Fixture, Match, NewsItem, Outcome
 from match_engine.domain.prediction import Prediction
+from match_engine.domain.tiers import ConfidenceTier
 
 
 class IngestStatus(StrEnum):
@@ -226,3 +227,146 @@ class PredictionSheet:
     max_log_odds_shift: float
     predictions: tuple[Prediction, ...]
     skipped: tuple[SkippedFixture, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestGroupSummary:
+    """Pooled or grouped Policy A model metrics for one key."""
+
+    key: str
+    matches: int
+    log_loss: float
+    brier: float
+    accuracy: float
+    missing_odds: int
+    average_margin: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestFoldSummary:
+    """One reconstructed walk-forward fold evaluated out of sample."""
+
+    fold: int
+    test_season: str
+    train_matches: int
+    matches: int
+    log_loss: float
+    brier: float
+    accuracy: float
+    missing_odds: int
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestBet:
+    """One settled 1-unit flat-stake bet from policy ``all`` or ``value``."""
+
+    policy: str
+    threshold: float | None
+    match_id: str
+    fixture_date: date
+    league_code: str
+    season: str
+    home_team: str
+    away_team: str
+    predicted_outcome: Outcome
+    predicted_probability: float
+    odds: float
+    fair_odds: float
+    margin: float
+    ev_offered: float
+    ev_fair: float
+    won: bool
+    profit: float
+    fair_profit: float
+    confidence_tier: ConfidenceTier
+
+
+@dataclass(frozen=True, slots=True)
+class BettingSummary:
+    """Aggregate results of a flat-stake betting policy over one scope."""
+
+    matches: int
+    matches_with_odds: int
+    missing_odds: int
+    bets: int
+    wins: int
+    hit_rate: float | None
+    total_staked: float
+    profit: float
+    roi: float | None
+    average_odds: float | None
+    average_margin: float | None
+    average_ev_offered: float | None
+    average_ev_fair: float | None
+    fair_profit: float
+    fair_roi: float | None
+    max_drawdown: float
+    longest_losing_run: int
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestBettingGroup:
+    """Betting summary for one league/season/tier key."""
+
+    key: str
+    summary: BettingSummary
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestThresholdRow:
+    """Value-bet sensitivity at one EV threshold θ."""
+
+    threshold: float
+    summary: BettingSummary
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestMarginRow:
+    """Value-bet sensitivity at one hypothetical bookmaker margin."""
+
+    margin: float
+    summary: BettingSummary
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestReport:
+    """Everything written to the Phase 6 backtest reports."""
+
+    generated_at: datetime
+    model_run_id: str
+    model_git_sha: str
+    model_kind: str
+    model_calibration: str
+    feature_names: tuple[str, ...]
+    policy: str
+    value_threshold: float
+    threshold_grid: tuple[float, ...]
+    margin_grid: tuple[float, ...]
+    league_codes: tuple[str, ...]
+    season_labels: tuple[str, ...]
+    reproduction_checked: bool
+    folds: tuple[BacktestFoldSummary, ...]
+    pooled: BacktestGroupSummary
+    expected_calibration_error: float
+    reliability_points: tuple[ReliabilityPoint, ...]
+    leagues: tuple[BacktestGroupSummary, ...]
+    seasons: tuple[BacktestGroupSummary, ...]
+    tiers: tuple[BacktestGroupSummary, ...]
+    all_pooled: BettingSummary | None
+    all_leagues: tuple[BacktestBettingGroup, ...]
+    value_pooled: BettingSummary | None
+    value_leagues: tuple[BacktestBettingGroup, ...]
+    value_seasons: tuple[BacktestBettingGroup, ...]
+    value_tiers: tuple[BacktestBettingGroup, ...]
+    threshold_sensitivity: tuple[BacktestThresholdRow, ...]
+    margin_sensitivity: tuple[BacktestMarginRow, ...]
+    bets: tuple[BacktestBet, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestReportPaths:
+    """Files written by one backtest report run."""
+
+    summary_path: str
+    csv_paths: tuple[str, ...]
+    png_paths: tuple[str, ...]

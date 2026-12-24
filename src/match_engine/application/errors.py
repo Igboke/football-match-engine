@@ -55,3 +55,7 @@ class FixtureInputError(ApplicationError):
 
 class UnknownLeagueError(ApplicationError):
     """A fixture refers to a league with no stored matches."""
+
+
+class BacktestReproductionError(ApplicationError):
+    """Reconstructed Phase 3 fold metrics do not match the saved model metadata."""

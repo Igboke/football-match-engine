@@ -7,15 +7,16 @@ layer that turns team news into a small structured signal, a prediction
 pipeline with confidence tiers, and an honest backtest against historical
 bookmaker odds.
 
-> **Status: Phase 5 — prediction pipeline complete.** Resumable ingestion of 50
-> league-seasons (17,937 matches), a from-scratch Elo engine
+> **Status: Phase 6 — backtest & evaluation complete.** Resumable ingestion of
+> 50 league-seasons (17,937 matches), a from-scratch Elo engine
 > (`match-engine ratings`, 35,874 chronological snapshots with the exact config
 > audited), walk-forward calibrated training (`match-engine train`,
 > `match-engine evaluate`, 9 folds / 16,111 out-of-sample matches), a cached,
-> provider-swappable news + LLM context layer (`match-engine context`), and a
+> provider-swappable news + LLM context layer (`match-engine context`), a
 > ranked prediction pipeline (`match-engine predict --fixtures fixtures.csv`,
-> schema v4) are live. Remaining commands exist as stubs until their phase
-> lands.
+> schema v4), and an honest out-of-sample backtest (`match-engine backtest`)
+> are live. All six components are implemented; the remaining Phase 7 is the
+> `TRADEOFFS.md` write-up.
 
 ## What it does
 
@@ -167,6 +168,50 @@ Liverpool vs Everton returned MEDIUM 0.538 HOME with neutral Gemini context
 from `/gemini-3.5-flash-lite`, first run cache miss, rerun cache hit, rows
 appended 2 + 2; 352 offline tests green (`make check`).
 
+### Phase 6 backtest & evaluation (live)
+
+`match-engine backtest [--leagues ...] [--seasons ...] [--policy all|value|both]`
+reproduces the Phase 3 walk-forward fold models from the latest model artifact's
+metadata config and seed — never the refit-on-all-seasons final model — trains
+each fold on earlier seasons only, and verifies its fold/pooled metrics match
+the saved Phase 3 evaluation (mismatch raises an error telling you to retrain).
+Filters restrict only the evaluated test rows; training still uses all earlier
+seasons/leagues. Reports show model metrics (log loss, Brier, accuracy,
+calibration/reliability) and simulate fixed 1-unit stakes at the historical
+B365 offered odds under two policies: **all** (argmax outcome every match) and
+**value** (single best-EV side per match only when `p_model × odds − 1 > θ`,
+with primary `θ = 0.05` fixed in advance plus sensitivity grids over θ and
+hypothetical margins). Missing odds are counted and skipped, never imputed.
+Offered odds already include the bookmaker margin; fair-odds comparison
+normalizes implied probabilities by `Σ(1/odds)` and reports EV/ROI with the
+margin removed. Breakdowns cover league, season, confidence tier, missing
+odds, bet counts, hit rate, average odds, average margin, EV/bet, max drawdown
+and longest losing run. The LLM layer is excluded from historical simulation
+because there is no honest historical news archive; Phase 5 predictions are
+logged for prospective evaluation.
+
+Live real-data result (`match-engine backtest`, 9 folds / 16,111 held-out
+matches, 5 missing odds, average bookmaker margin 5.31%; Phase 3 metrics
+reproduced exactly):
+
+| Policy | Bets | Hit rate | Avg odds | ROI (offered) | Fair-odds ROI | Max drawdown | Longest losing run |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All predictions (argmax) | 16,106 | 52.72% | 1.9633 | **−4.16%** | +0.94% | 675.76 | 13 |
+| Value θ = 0.05 | 10,142 | 31.27% | 3.8341 | **−10.19%** | −5.49% | 1,055.93 | 27 |
+
+Every league has negative offered-odds ROI under both policies (Policy value
+−4.06% to −18.82%); threshold sensitivity θ = 0/0.02/0.05/0.10 gives ROI
+−9.22/−9.56/−10.19/−10.51%, and hypothetical margin sensitivity 0%→15% gives
+−4.07%→−17.22% while bets fall from 14,085 to 4,916. **Conclusion: no genuine
+edge after bookmaker margin.** Calibration is decent (ECE 0.01438, HIGH tier
+67.29% accuracy vs LOW 40.47%), but good calibration is not betting edge: value
+selection targets longshot tails where the model is overconfident, and the
+margin removes even the small fair-odds positives. Outputs are a Markdown
+summary, 12 CSV tables, and 3 PNG charts (reliability, ROI by league with bet
+counts, cumulative P&L) under `reports/`; nothing is bet automatically. See
+`dev_files/thinking/0008-backtest-methodology.md` for the methodology fixed
+before the real run. All 382 offline tests pass via `make check`.
+
 ## Usage
 
 ```bash
@@ -184,7 +229,9 @@ MATCH_ENGINE_LLM_PROVIDER=none uv run match-engine context --fixture '...'
                                 # ✅ Phase 4: keyless neutral (no LLM call)
 uv run match-engine predict --fixtures fixtures.csv   # ✅ Phase 5: ranked sheet + reports + persisted rows
 uv run match-engine predict --fixtures fixtures.csv --missing-elo skip  # omit fixtures with missing Elo
-uv run match-engine backtest    # ⏳ Phase 6: out-of-sample report per league (stub)
+uv run match-engine backtest    # ✅ Phase 6: out-of-sample report, CSVs, charts
+uv run match-engine backtest --policy value --leagues E0 --seasons 2024/25
+                                # filter scope; policy all|value|both (default both)
 
 uv run pytest                   # offline test suite
 make check                      # lint + typecheck + tests
@@ -225,7 +272,7 @@ domain or application layers import anything they shouldn't.
 - [x] Phase 3 — logistic regression and calibration
 - [x] Phase 4 — LLM research layer
 - [x] Phase 5 — prediction pipeline
-- [ ] Phase 6 — backtest and evaluation
+- [x] Phase 6 — backtest and evaluation
 - [ ] Phase 7 — `TRADEOFFS.md` and write-up
 
 The analysis of whether the system has an edge after bookmaker margin, and how

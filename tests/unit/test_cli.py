@@ -40,7 +40,6 @@ ALL_COMMANDS = (
     "backtest",
     "version",
 )
-STUB_COMMANDS = ("backtest",)
 
 
 def _seed_database(data_dir: Path) -> None:
@@ -166,14 +165,6 @@ def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
 
     assert "Usage" in result.output
-
-
-def test_stub_commands_report_not_implemented() -> None:
-    for command in STUB_COMMANDS:
-        result = runner.invoke(app, [command])
-
-        assert result.exit_code == 2, command
-        assert "not implemented yet" in result.output, command
 
 
 def test_version_command() -> None:
@@ -817,3 +808,176 @@ def test_predict_reports_fixture_input_and_prerequisite_errors(
     assert no_model.exit_code == 1
     assert "no trained model found" in no_model.output
     assert "match-engine train" in no_model.output
+
+
+def test_backtest_help_documents_filters_and_policy() -> None:
+    result = runner.invoke(app, ["backtest", "--help"])
+
+    assert result.exit_code == 0
+    for option in ("--league", "--leagues", "--season", "--seasons", "--policy"):
+        assert option in result.output
+
+
+def test_backtest_errors_on_empty_database_and_missing_model(_isolated_settings: Path) -> None:
+    empty = runner.invoke(app, ["backtest"])
+    assert empty.exit_code == 1
+    assert "no matches stored" in empty.output
+    assert "match-engine ingest" in empty.output
+
+    _seed_two_seasons(_isolated_settings)
+    assert runner.invoke(app, ["ratings"]).exit_code == 0
+    no_model = runner.invoke(app, ["backtest"])
+    assert no_model.exit_code == 1
+    assert "no trained model found" in no_model.output
+    assert "match-engine train" in no_model.output
+
+
+def test_backtest_end_to_end_offline_reproduces_phase3_and_writes_reports(
+    _isolated_settings: Path,
+    tmp_path: Path,
+) -> None:
+    _seed_two_seasons(_isolated_settings)
+    assert runner.invoke(app, ["ratings"]).exit_code == 0
+    trained = runner.invoke(app, ["train", "--seed", "7"])
+    assert trained.exit_code == 0, trained.output
+    metadata = json.loads(_metadata_path(tmp_path).read_text(encoding="utf-8"))
+    run_id = str(metadata["run_id"])
+    reports_dir = tmp_path / "reports"
+
+    result = runner.invoke(app, ["backtest", "--policy", "value"])
+
+    assert result.exit_code == 0, result.output
+    output = result.output
+    assert "Backtest complete: 4 matches, 1 folds" in output
+    assert (
+        f"Model: run={run_id}, kind={metadata['model_kind']}, "
+        f"calibration={metadata['calibration']}, git={metadata['git_sha']}" in output
+    )
+    assert "Policy: value; value threshold theta=0.05" in output
+    assert "Scope: leagues=E0; seasons=2023/24" in output
+    assert "Phase 3 reproducibility: matched saved fold/pooled metrics" in output
+    selected = metadata["selected_metrics"]
+    assert (
+        f"Model vs results (pooled): log_loss={selected['log_loss']:.5f}, "
+        f"brier={selected['brier']:.5f}, accuracy={selected['accuracy']:.4f}, " in output
+    )
+    assert "Policy value theta=0.05 (pooled):" in output
+    assert "Value bets by league (theta=0.05):" in output
+    assert "Threshold sensitivity (pooled):" in output
+    assert "Margin sensitivity (pooled, primary theta):" in output
+    assert "Policy all (pooled):" not in output
+    assert f"Summary report: {reports_dir / 'backtest_summary.md'}" in output
+    assert "CSV reports: " in output
+    assert "Charts: " in output
+
+    summary_path = reports_dir / "backtest_summary.md"
+    assert summary_path.is_file()
+    summary = summary_path.read_text(encoding="utf-8")
+    assert f"Model: run={run_id}" in summary
+    assert "Policy selection: value" in summary
+    assert "Phase 3 reproducibility: checked" in summary
+    assert "LLM context: excluded from historical simulation" in summary
+    assert "## Policy value — EV > θ (0.05)" in summary
+    assert "## Policy all" not in summary
+
+    expected_csv = {
+        "backtest_folds.csv",
+        "backtest_leagues.csv",
+        "backtest_seasons.csv",
+        "backtest_tiers.csv",
+        "backtest_calibration.csv",
+        "backtest_all_leagues.csv",
+        "backtest_value_leagues.csv",
+        "backtest_value_seasons.csv",
+        "backtest_value_tiers.csv",
+        "backtest_threshold_sensitivity.csv",
+        "backtest_margin_sensitivity.csv",
+        "backtest_bets.csv",
+    }
+    for name in expected_csv:
+        assert (reports_dir / name).is_file(), name
+    for name in (
+        "backtest_reliability.png",
+        "backtest_roi_by_league.png",
+        "backtest_cumulative_pnl.png",
+    ):
+        assert (reports_dir / name).is_file(), name
+        assert (reports_dir / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    folds = (reports_dir / "backtest_folds.csv").read_text(encoding="utf-8").splitlines()
+    assert folds[0] == (
+        "fold,test_season,train_matches,matches,log_loss,brier,accuracy,missing_odds"
+    )
+    fold_row = folds[1].split(",")
+    assert fold_row[1] == "2023/24"
+    saved_fold = metadata["selected_folds"][0]
+    assert int(fold_row[2]) == saved_fold["train_matches"]
+    assert int(fold_row[3]) == saved_fold["test_matches"]
+    assert float(fold_row[4]) == pytest.approx(saved_fold["log_loss"])
+    assert float(fold_row[5]) == pytest.approx(saved_fold["brier"])
+    assert float(fold_row[6]) == pytest.approx(saved_fold["accuracy"])
+    # No LLM/news call or database schema mutation happens in backtest.
+    assert "backtest_bets.csv" in [path.name for path in reports_dir.iterdir()]
+    assert not list(reports_dir.glob("*.part"))
+    db = sqlite3.connect(_isolated_settings / "match_engine.db")
+    try:
+        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 4
+        assert db.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == 8
+    finally:
+        db.close()
+
+
+def test_backtest_filters_accept_league_and_season_code(
+    _isolated_settings: Path,
+    tmp_path: Path,
+) -> None:
+    _seed_two_seasons(_isolated_settings)
+    assert runner.invoke(app, ["ratings"]).exit_code == 0
+    assert runner.invoke(app, ["train", "--seed", "7"]).exit_code == 0
+
+    result = runner.invoke(
+        app,
+        [
+            "backtest",
+            "--leagues",
+            "E0",
+            "--seasons",
+            "2324",
+            "--policy",
+            "all",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Policy: all; value threshold theta=0.05" in result.output
+    assert "Scope: leagues=E0; seasons=2023/24" in result.output
+    assert "Policy all (pooled):" in result.output
+    assert "All-predictions bets by league:" in result.output
+    assert "Policy value theta=0.05 (pooled):" not in result.output
+    summary = (tmp_path / "reports" / "backtest_summary.md").read_text(encoding="utf-8")
+    assert "Policy selection: all" in summary
+    assert "## Policy all" in summary
+    assert "## Policy value" not in summary
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--policy", "maybe"], "invalid --policy 'maybe'"),
+        (["--leagues", "XX"], "unknown league code(s) for backtest: XX"),
+        (["--seasons", "2022/23"], "season(s) not evaluable in backtest: 2022/23"),
+        (["--seasons", "1999/00"], "unknown season(s): 1999/00"),
+    ],
+)
+def test_backtest_rejects_invalid_filters_and_policy(
+    _isolated_settings: Path,
+    args: list[str],
+    message: str,
+) -> None:
+    _seed_two_seasons(_isolated_settings)
+    assert runner.invoke(app, ["ratings"]).exit_code == 0
+    assert runner.invoke(app, ["train"]).exit_code == 0
+
+    result = runner.invoke(app, ["backtest", *args])
+
+    assert result.exit_code == 1
+    assert message in result.output
