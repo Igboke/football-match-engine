@@ -7,8 +7,63 @@ import hashlib
 import math
 from dataclasses import dataclass
 from datetime import date
+from enum import StrEnum
 
-from match_engine.domain.errors import DomainError, InvalidMatchError, InvalidOddsError
+from match_engine.domain.errors import (
+    DomainError,
+    InvalidMatchError,
+    InvalidOddsError,
+    InvalidProbabilityError,
+)
+
+
+class Outcome(StrEnum):
+    """The three result classes of a football match, in canonical index order."""
+
+    HOME = "home"
+    DRAW = "draw"
+    AWAY = "away"
+
+    @property
+    def class_index(self) -> int:
+        """Class index used by the modeling adapter (home, draw, away)."""
+        if self is Outcome.HOME:
+            return 0
+        if self is Outcome.DRAW:
+            return 1
+        return 2
+
+
+@dataclass(frozen=True, slots=True)
+class Probabilities:
+    """A normalized three-way match-outcome probability triple."""
+
+    home: float
+    draw: float
+    away: float
+
+    def __post_init__(self) -> None:
+        values = (self.home, self.draw, self.away)
+        if any(not math.isfinite(value) or value < 0.0 or value > 1.0 for value in values):
+            raise InvalidProbabilityError(
+                "probabilities must be finite and within [0, 1], got "
+                f"({self.home!r}, {self.draw!r}, {self.away!r})"
+            )
+        total = self.home + self.draw + self.away
+        if abs(total - 1.0) > 1e-6:
+            raise InvalidProbabilityError(f"probabilities must sum to 1 within 1e-6, got {total!r}")
+
+    def as_tuple(self) -> tuple[float, float, float]:
+        """Return ``(home, draw, away)`` in canonical class order."""
+        return (self.home, self.draw, self.away)
+
+    def probability(self, outcome: Outcome) -> float:
+        """Return the probability assigned to one outcome."""
+        if outcome is Outcome.HOME:
+            return self.home
+        if outcome is Outcome.DRAW:
+            return self.draw
+        return self.away
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +151,15 @@ class Match:
             raise InvalidMatchError("odds source must not be empty")
         if not self.match_id.strip():
             raise InvalidMatchError("match_id must not be empty")
+
+    @property
+    def outcome(self) -> Outcome:
+        """Return the played result as a three-way outcome."""
+        if self.home_goals > self.away_goals:
+            return Outcome.HOME
+        if self.home_goals < self.away_goals:
+            return Outcome.AWAY
+        return Outcome.DRAW
 
 
 def make_match_id(

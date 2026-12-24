@@ -15,3 +15,19 @@ class InvalidOddsError(DomainError):
 
 class InvalidEloConfigError(DomainError):
     """An Elo configuration parameter is outside its valid range."""
+
+
+class InvalidProbabilityError(DomainError):
+    """A probability triple is not finite, non-negative, and normalized."""
+
+
+class InvalidFeatureConfigError(DomainError):
+    """A feature-building configuration parameter is invalid."""
+
+
+class UnknownFeatureError(DomainError):
+    """A feature name is not part of the feature schema."""
+
+
+class MissingEloSnapshotError(DomainError):
+    """A match is missing home/away Elo snapshots required for features."""

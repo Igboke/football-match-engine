@@ -23,6 +23,7 @@ coverage.xml
 # Regenerable data and model artifacts (never commit)
 data/
 artifacts/
+reports/
 
 # Internal working notes — kept local, not part of the public repo
 dev_files/

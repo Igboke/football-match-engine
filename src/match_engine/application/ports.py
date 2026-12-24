@@ -10,14 +10,20 @@ from datetime import date, datetime
 from typing import Protocol
 
 from match_engine.application.dtos import (
+    CalibrationMethod,
     EloRun,
     IngestRecord,
     MatchCount,
+    ModelKind,
+    ModelRunMetadata,
     RawDownload,
+    ReliabilityPoint,
     SeasonParseResult,
+    StoredModelRun,
 )
 from match_engine.domain.elo import EloSnapshot
-from match_engine.domain.models import League, Match, Season
+from match_engine.domain.features import FeatureRow
+from match_engine.domain.models import League, Match, Probabilities, Season
 
 
 class Clock(Protocol):
@@ -120,4 +126,70 @@ class RatingsRepository(Protocol):
 
     def rating_before(self, league_code: str, team: str, before: date) -> float | None:
         """Return the team's latest post-match rating strictly before ``before``."""
+        ...
+
+
+class TrainedModel(Protocol):
+    """A fitted three-way probability model usable without knowing the library."""
+
+    @property
+    def feature_names(self) -> tuple[str, ...]:
+        """Feature columns, in the order the model expects."""
+        ...
+
+    def predict_proba(self, rows: Sequence[FeatureRow]) -> tuple[Probabilities, ...]:
+        """Return one calibrated probability triple per feature row."""
+        ...
+
+
+class ModelTrainer(Protocol):
+    """Fits a model family/calibration on one training set (used per fold)."""
+
+    def fit(
+        self,
+        rows: Sequence[FeatureRow],
+        *,
+        feature_names: Sequence[str],
+        kind: ModelKind,
+        calibration: CalibrationMethod,
+        seed: int,
+    ) -> TrainedModel:
+        """Fit scaler, classifier, and optional calibration on ``rows`` only."""
+        ...
+
+
+class ModelStore(Protocol):
+    """Persistence boundary for fitted models and their metadata."""
+
+    def save_run(self, model: TrainedModel, metadata: ModelRunMetadata) -> StoredModelRun:
+        """Write model + metadata for one run and return their paths."""
+        ...
+
+    def latest_run(self) -> StoredModelRun | None:
+        """Return the newest saved run, or ``None`` if nothing has been trained."""
+        ...
+
+    def load_model(self, run_id: str) -> TrainedModel:
+        """Load the fitted model artifact for ``run_id``."""
+        ...
+
+
+class ReportWriter(Protocol):
+    """Writes evaluation reports (reliability CSV and diagram) to disk."""
+
+    def write_reliability(
+        self,
+        points: Sequence[ReliabilityPoint],
+        *,
+        calibration: str,
+    ) -> tuple[str, str]:
+        """Write the reliability CSV and PNG; return ``(csv_path, png_path)``."""
+        ...
+
+
+class EnvironmentInfo(Protocol):
+    """Code provenance recorded in model metadata."""
+
+    def git_sha(self) -> str:
+        """Return the current git commit SHA, or a clear placeholder."""
         ...

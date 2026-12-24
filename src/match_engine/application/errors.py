@@ -19,3 +19,19 @@ class SelectionError(ApplicationError):
 
 class DataNotIngestedError(ApplicationError):
     """An operation needs stored matches, but the database has none yet."""
+
+
+class RatingsNotComputedError(ApplicationError):
+    """An operation needs Elo snapshots that have not been computed for all matches."""
+
+
+class TrainingDataError(ApplicationError):
+    """Stored data cannot support walk-forward training (e.g. too few seasons)."""
+
+
+class ModelNotTrainedError(ApplicationError):
+    """No saved model run exists yet for evaluation or prediction."""
+
+
+class ModelArtifactError(ApplicationError):
+    """A saved model run's artifact is missing, unreadable, or inconsistent."""

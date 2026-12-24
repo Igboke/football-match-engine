@@ -23,12 +23,13 @@ ALL_COMMANDS = (
     "db-info",
     "ratings",
     "train",
+    "evaluate",
     "context",
     "predict",
     "backtest",
     "version",
 )
-STUB_COMMANDS = ("train", "context", "predict", "backtest")
+STUB_COMMANDS = ("context", "predict", "backtest")
 
 
 def _seed_database(data_dir: Path) -> None:
@@ -81,10 +82,61 @@ def _seed_database(data_dir: Path) -> None:
     )
 
 
+def _seed_two_seasons(data_dir: Path) -> None:
+    repository = SqliteMatchRepository(data_dir / "match_engine.db")
+    repository.migrate()
+    league = League(code="E0", name="English Premier League", country="England")
+    for season_label, season_code, year in (
+        ("2022/23", "2223", 2022),
+        ("2023/24", "2324", 2023),
+    ):
+        season = Season(label=season_label, code=season_code)
+        fixtures = (
+            ("Arsenal", "Chelsea", 2, 0, date(year, 8, 1)),
+            ("Liverpool", "Everton", 1, 1, date(year, 8, 5)),
+            ("Man City", "Spurs", 3, 1, date(year, 8, 10)),
+            ("Leeds", "Wolves", 0, 2, date(year, 8, 15)),
+        )
+        matches = tuple(
+            Match(
+                match_id=make_match_id("E0", season_label, day, home, away),
+                league_code="E0",
+                season=season_label,
+                match_date=day,
+                home_team=home,
+                away_team=away,
+                home_goals=home_goals,
+                away_goals=away_goals,
+                odds=Odds(2.0, 3.4, 4.1),
+                odds_source="B365",
+            )
+            for home, away, home_goals, away_goals, day in fixtures
+        )
+        repository.save_season(
+            league,
+            season,
+            matches,
+            IngestRecord(
+                league_code="E0",
+                season=season_label,
+                source_url=f"https://example.test/{season_code}/E0.csv",
+                file_sha256=season_code.rjust(64, "a"),
+                byte_size=100,
+                row_count=len(matches),
+                missing_odds_rows=0,
+                status=IngestStatus.COMPLETED,
+                fetched_at=datetime(2026, 12, 24, 12, 0, tzinfo=UTC),
+                error=None,
+            ),
+        )
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     data_dir = tmp_path / "data"
     monkeypatch.setenv("MATCH_ENGINE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("MATCH_ENGINE_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("MATCH_ENGINE_REPORTS_DIR", str(tmp_path / "reports"))
     monkeypatch.setenv("MATCH_ENGINE_CONFIG_DIR", str(REPO_ROOT / "config"))
     get_settings.cache_clear()
     yield data_dir
@@ -229,3 +281,78 @@ def test_ratings_accepts_overrides_and_validates_them(_isolated_settings: Path) 
     bad = runner.invoke(app, ["ratings", "--k-factor", "-1"])
     assert bad.exit_code == 1
     assert "k_factor must be >= 0" in bad.output
+
+
+def test_train_help_documents_seed_option() -> None:
+    result = runner.invoke(app, ["train", "--help"])
+
+    assert result.exit_code == 0
+    assert "--seed" in result.output
+
+
+def test_train_on_empty_database_reports_actionable_error() -> None:
+    result = runner.invoke(app, ["train"])
+
+    assert result.exit_code == 1
+    assert "no matches stored" in result.output
+    assert "match-engine ingest" in result.output
+
+
+def test_train_without_ratings_reports_actionable_error(
+    _isolated_settings: Path,
+) -> None:
+    _seed_database(_isolated_settings)
+
+    result = runner.invoke(app, ["train"])
+
+    assert result.exit_code == 1
+    assert "no Elo ratings stored" in result.output
+    assert "match-engine ratings" in result.output
+
+
+def test_evaluate_without_trained_model_reports_actionable_error() -> None:
+    result = runner.invoke(app, ["evaluate"])
+
+    assert result.exit_code == 1
+    assert "no trained model found" in result.output
+    assert "match-engine train" in result.output
+
+
+def test_train_and_evaluate_end_to_end(_isolated_settings: Path, tmp_path: Path) -> None:
+    _seed_two_seasons(_isolated_settings)
+    ratings = runner.invoke(app, ["ratings"])
+    assert ratings.exit_code == 0, ratings.output
+
+    result = runner.invoke(app, ["train", "--seed", "7"])
+
+    assert result.exit_code == 0, result.output
+    assert "Trained model run: train-" in result.output
+    assert "Config: model=" in result.output
+    assert "seed=7, folds=1" in result.output
+    assert "Walk-forward folds (selected config):" in result.output
+    assert "2023/24" in result.output
+    assert "Model & calibration experiments (pooled):" in result.output
+    assert "model=multinomial,calibration=none" in result.output
+    assert "Feature experiments:" in result.output
+    assert "recent_form" in result.output
+    assert "Model artifact: " in result.output
+
+    artifacts_dir = tmp_path / "artifacts"
+    metadata_files = sorted(artifacts_dir.glob("*/metadata.json"))
+    assert len(metadata_files) == 1
+    metadata = json.loads(metadata_files[0].read_text(encoding="utf-8"))
+    assert metadata["seed"] == 7
+    assert metadata["fold_count"] == 1
+    assert metadata_files[0].with_name("model.joblib").is_file()
+    assert (tmp_path / "reports" / "reliability.csv").is_file()
+    assert (tmp_path / "reports" / "reliability.png").is_file()
+    run_id = str(metadata["run_id"])
+
+    evaluated = runner.invoke(app, ["evaluate"])
+
+    assert evaluated.exit_code == 0, evaluated.output
+    assert f"Evaluation for model run: {run_id}" in evaluated.output
+    assert "Selected model (pooled out-of-sample):" in evaluated.output
+    assert "Frequency baseline (pooled):" in evaluated.output
+    assert "Walk-forward folds (selected config):" in evaluated.output
+    assert "Feature experiments:" in evaluated.output

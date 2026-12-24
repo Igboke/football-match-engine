@@ -10,15 +10,19 @@ from typing import Annotated
 
 import typer
 
+from match_engine.application.dtos import ExperimentSummary, FoldSummary, ModelRunMetadata
 from match_engine.application.errors import ApplicationError
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsReport
 from match_engine.application.use_cases.ingest import IngestReport, OutcomeStatus
+from match_engine.application.use_cases.train_model import TrainModelConfig
 from match_engine.composition import (
     AppContext,
     build_context,
     build_db_info_use_case,
+    build_evaluate_model_use_case,
     build_ingest_use_case,
     build_ratings_use_case,
+    build_train_model_use_case,
 )
 from match_engine.config.settings import get_settings
 from match_engine.domain.elo import EloConfig, TeamRating
@@ -265,10 +269,125 @@ def _render_ratings_report(report: ComputeRatingsReport, *, top: int) -> None:
 
 
 @app.command()
-def train(ctx: typer.Context) -> None:
-    """Train walk-forward models and report calibration (Phase 3)."""
-    _context(ctx)
-    raise _not_implemented("train", phase=3)
+def train(
+    ctx: typer.Context,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", min=0, help="Random seed for deterministic training (default 42)."),
+    ] = 42,
+) -> None:
+    """Train walk-forward logistic models, compare calibration/features, save best."""
+    context = _context(ctx)
+    try:
+        report = build_train_model_use_case(context).run(TrainModelConfig(seed=seed))
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_model_report(
+        report.metadata,
+        heading=f"Trained model run: {report.metadata.run_id}",
+        artifact_dir=report.artifact_dir,
+        model_path=report.model_path,
+    )
+
+
+@app.command()
+def evaluate(ctx: typer.Context) -> None:
+    """Show the latest saved model's walk-forward evaluation report."""
+    context = _context(ctx)
+    try:
+        stored = build_evaluate_model_use_case(context).run()
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_model_report(
+        stored.metadata,
+        heading=f"Evaluation for model run: {stored.metadata.run_id}",
+        artifact_dir=stored.artifact_dir,
+        model_path=stored.model_path,
+    )
+
+
+def _render_model_report(
+    metadata: ModelRunMetadata,
+    *,
+    heading: str,
+    artifact_dir: str,
+    model_path: str,
+) -> None:
+    typer.echo(heading)
+    typer.echo(
+        f"Config: model={metadata.model_kind}, calibration={metadata.calibration}, "
+        f"seed={metadata.seed}, folds={metadata.fold_count}"
+    )
+    typer.echo(f"Features ({len(metadata.feature_names)}): {', '.join(metadata.feature_names)}")
+    seasons = metadata.training_seasons
+    season_span = f"{seasons[0]} .. {seasons[-1]}" if seasons else "none"
+    typer.echo(
+        f"Training data: {metadata.training_matches} matches, "
+        f"{len(seasons)} seasons ({season_span})"
+    )
+    typer.echo(f"Git SHA: {metadata.git_sha}")
+    typer.echo(f"Config hash: {metadata.config_hash}")
+    typer.echo("")
+    selected = metadata.selected_metrics
+    typer.echo(
+        "Selected model (pooled out-of-sample): "
+        f"log_loss={selected.log_loss:.5f}, brier={selected.brier:.5f}, "
+        f"accuracy={selected.accuracy:.4f}, matches={selected.matches}"
+    )
+    baseline = metadata.baseline_frequency
+    typer.echo(
+        "Frequency baseline (pooled): "
+        f"log_loss={baseline.log_loss:.5f}, brier={baseline.brier:.5f}, "
+        f"accuracy={baseline.accuracy:.4f}"
+    )
+    typer.echo(f"Always-home accuracy: {metadata.always_home_accuracy:.4f}")
+    typer.echo(f"Expected calibration error (10 bins): {metadata.expected_calibration_error:.5f}")
+    typer.echo("")
+    typer.echo("Walk-forward folds (selected config):")
+    typer.echo(
+        f"  {'fold':>4}  {'test season':<10} {'train':>6} {'test':>5} "
+        f"{'logloss':>9} {'brier':>8} {'acc':>7} {'freq_ll':>9} {'home_acc':>8}"
+    )
+    for fold in metadata.selected_folds:
+        _render_fold_row(fold)
+    typer.echo("")
+    typer.echo("Model & calibration experiments (pooled):")
+    typer.echo(f"  {'experiment':<44} {'logloss':>9} {'brier':>8} {'acc':>7}")
+    for experiment in metadata.experiments:
+        _render_experiment_row(experiment)
+    typer.echo("")
+    typer.echo("Feature experiments:")
+    if not metadata.feature_decisions:
+        typer.echo("  (none)")
+    for decision in metadata.feature_decisions:
+        status = "KEPT" if decision.kept else "DROPPED"
+        typer.echo(
+            f"  {decision.candidate:<22} {status:<7} delta_logloss={decision.delta_log_loss:+.5f} "
+            f"folds_improved={decision.folds_improved}/{decision.folds_total} "
+            f"({decision.previous_log_loss:.5f} -> {decision.candidate_log_loss:.5f})"
+        )
+        typer.echo(f"    {decision.reason}")
+    typer.echo("")
+    typer.echo(f"Model artifact: {model_path}")
+    typer.echo(f"Metadata: {artifact_dir}/metadata.json")
+    typer.echo(f"Reliability: {metadata.reliability_csv}, {metadata.reliability_png}")
+
+
+def _render_fold_row(fold: FoldSummary) -> None:
+    typer.echo(
+        f"  {fold.fold:>4}  {fold.test_season:<10} {fold.train_matches:>6} "
+        f"{fold.test_matches:>5} {fold.log_loss:>9.5f} {fold.brier:>8.5f} "
+        f"{fold.accuracy:>7.4f} {fold.frequency_log_loss:>9.5f} "
+        f"{fold.home_baseline_accuracy:>8.4f}"
+    )
+
+
+def _render_experiment_row(experiment: ExperimentSummary) -> None:
+    pooled = experiment.pooled
+    typer.echo(
+        f"  {experiment.name:<44} {pooled.log_loss:>9.5f} {pooled.brier:>8.5f} "
+        f"{pooled.accuracy:>7.4f}"
+    )
 
 
 @app.command()

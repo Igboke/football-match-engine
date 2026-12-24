@@ -9,14 +9,20 @@ from dataclasses import dataclass
 
 from match_engine.adapters.ingest.football_data import FootballDataSource
 from match_engine.adapters.ingest.football_data_csv import FootballDataCsvParser
+from match_engine.adapters.models.joblib_store import JoblibModelStore
+from match_engine.adapters.models.sklearn_trainer import SklearnModelTrainer
 from match_engine.adapters.persistence.sqlite import (
     SqliteMatchRepository,
     SqliteRatingsRepository,
 )
+from match_engine.adapters.reporting.reliability import FileReportWriter
 from match_engine.adapters.system_clock import SystemClock
+from match_engine.adapters.system_info import SystemInfo
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsUseCase
 from match_engine.application.use_cases.db_info import GetDbInfoUseCase
+from match_engine.application.use_cases.evaluate_model import EvaluateModelUseCase
 from match_engine.application.use_cases.ingest import IngestUseCase
+from match_engine.application.use_cases.train_model import TrainModelUseCase
 from match_engine.config.leagues import load_leagues_config
 from match_engine.config.settings import Settings, get_settings
 
@@ -89,4 +95,25 @@ def build_ratings_use_case(context: AppContext) -> ComputeRatingsUseCase:
         matches=repository,
         ratings=build_ratings_repository(settings),
         clock=SystemClock(),
+    )
+
+
+def build_train_model_use_case(context: AppContext) -> TrainModelUseCase:
+    """Wire walk-forward training with SQLite, sklearn, joblib, and reports."""
+    settings = context.settings
+    return TrainModelUseCase(
+        matches=build_match_repository(settings),
+        ratings=build_ratings_repository(settings),
+        trainer=SklearnModelTrainer(),
+        store=JoblibModelStore(settings.artifacts_dir),
+        reports=FileReportWriter(settings.reports_dir),
+        clock=SystemClock(),
+        environment=SystemInfo(),
+    )
+
+
+def build_evaluate_model_use_case(context: AppContext) -> EvaluateModelUseCase:
+    """Wire evaluation metadata lookup against the artifacts directory."""
+    return EvaluateModelUseCase(
+        store=JoblibModelStore(context.settings.artifacts_dir),
     )
