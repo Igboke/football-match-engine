@@ -1,0 +1,23 @@
+# Local hooks mirror `make check` on the staged diff.
+# Run `make hooks` once after `uv sync` to activate them.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v2.5.0
+    hooks:
+      - id: mypy
+        files: ^src/match_engine/
+        args: [src]
+        pass_filenames: false
+        additional_dependencies:
+          - pydantic>=2.8
+          - pydantic-settings>=2.4
+          - typer>=0.12
+          - structlog>=24.1
+          - types-PyYAML

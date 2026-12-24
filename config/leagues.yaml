@@ -1,0 +1,48 @@
+# Football-data.co.uk league and season configuration.
+#
+# URLs follow their historical file layout:
+#   https://www.football-data.co.uk/mmz4281/<season_code>/<league_code>.csv
+# where season_code is the two-digit start year followed by the two-digit end
+# year (e.g. 2425 = 2024/25).
+
+source:
+  base_url: "https://www.football-data.co.uk/mmz4281"
+  timeout_seconds: 30.0
+  max_retries: 4
+  backoff_base_seconds: 1.0
+
+odds:
+  # One primary bookmaker price is used for betting simulations; the market
+  # average is kept for reference. Never cherry-pick the best price per bet.
+  primary_bookmaker: B365
+  average: Avg
+
+leagues:
+  - code: E0
+    name: English Premier League
+    country: England
+  - code: SP1
+    name: Spanish La Liga
+    country: Spain
+  - code: I1
+    name: Italian Serie A
+    country: Italy
+  - code: D1
+    name: German Bundesliga
+    country: Germany
+  - code: F1
+    name: French Ligue 1
+    country: France
+
+# Ten most recently completed seasons at project start (2026-12-24).
+seasons:
+  - {label: "2016/17", code: "1617"}
+  - {label: "2017/18", code: "1718"}
+  - {label: "2018/19", code: "1819"}
+  - {label: "2019/20", code: "1920"}
+  - {label: "2020/21", code: "2021"}
+  - {label: "2021/22", code: "2122"}
+  - {label: "2022/23", code: "2223"}
+  - {label: "2023/24", code: "2324"}
+  - {label: "2024/25", code: "2425"}
+  - {label: "2025/26", code: "2526"}
