@@ -15,7 +15,7 @@ from typing import Any
 from match_engine.adapters.persistence.migrations import MIGRATIONS
 from match_engine.application.dtos import EloRun, IngestRecord, IngestStatus, MatchCount
 from match_engine.domain.elo import EloSnapshot, Side
-from match_engine.domain.models import League, Match, Odds, Season
+from match_engine.domain.models import ContextSignal, Fixture, League, Match, Odds, Season
 
 _UPSERT_MATCH_SQL = """
 INSERT INTO matches (
@@ -327,6 +327,60 @@ class SqliteRatingsRepository:
                 (league_code, team, before.isoformat()),
             ).fetchone()
         return float(row["rating_after"]) if row is not None else None
+
+
+class SqliteContextSignalRepository:
+    """Caches validated research signals keyed by fixture+news content hash."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def get(self, content_hash: str) -> ContextSignal | None:
+        with closing(_connect(self._db_path)) as conn:
+            row = conn.execute(
+                "SELECT * FROM context_signals WHERE content_hash = ?",
+                (content_hash,),
+            ).fetchone()
+        return _row_to_context_signal(row) if row is not None else None
+
+    def save(self, fixture: Fixture, signal: ContextSignal) -> None:
+        cached_at = datetime.now(UTC).isoformat()
+        with closing(_connect(self._db_path)) as conn, _transaction(conn):
+            conn.execute(
+                """
+                INSERT INTO context_signals (
+                    content_hash, fixture_date, league_code, home_team, away_team,
+                    home_score, away_score, reasoning, source, model, created_at, cached_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(content_hash) DO NOTHING
+                """,
+                (
+                    signal.content_hash,
+                    fixture.fixture_date.isoformat(),
+                    fixture.league_code,
+                    fixture.home_team,
+                    fixture.away_team,
+                    signal.home_score,
+                    signal.away_score,
+                    signal.reasoning,
+                    signal.source,
+                    signal.model,
+                    signal.created_at.isoformat(),
+                    cached_at,
+                ),
+            )
+
+
+def _row_to_context_signal(row: sqlite3.Row) -> ContextSignal:
+    return ContextSignal(
+        home_score=int(row["home_score"]),
+        away_score=int(row["away_score"]),
+        reasoning=str(row["reasoning"]),
+        source=str(row["source"]),
+        model=str(row["model"]),
+        created_at=datetime.fromisoformat(str(row["created_at"])),
+        content_hash=str(row["content_hash"]),
+    )
 
 
 def _match_to_row(match: Match, *, ingested_at: str) -> tuple[object, ...]:

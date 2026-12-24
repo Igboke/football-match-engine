@@ -35,3 +35,15 @@ class ModelNotTrainedError(ApplicationError):
 
 class ModelArtifactError(ApplicationError):
     """A saved model run's artifact is missing, unreadable, or inconsistent."""
+
+
+class LlmRequestError(ApplicationError):
+    """An LLM provider request failed or returned an unusable envelope."""
+
+
+class InvalidContextResponseError(ApplicationError):
+    """An LLM response was not valid schema-constrained JSON after retry."""
+
+
+class UnknownLlmProviderError(ApplicationError):
+    """The configured LLM provider name has no registered adapter."""

@@ -136,7 +136,7 @@ def _create_v1_database(db_path: Path, matches: list[Match]) -> None:
         conn.close()
 
 
-def test_migrating_v1_database_to_v2_preserves_matches_and_adds_ratings_tables(
+def test_migrating_v1_database_to_latest_preserves_matches_and_adds_tables(
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "match_engine.db"
@@ -148,7 +148,7 @@ def test_migrating_v1_database_to_v2_preserves_matches_and_adds_ratings_tables(
 
     repository.migrate()
 
-    assert repository.schema_version() == 2
+    assert repository.schema_version() == 3
     loaded = repository.all_matches()
     assert len(loaded) == 1
     assert loaded[0].match_id == legacy.match_id
@@ -165,9 +165,13 @@ def test_migrating_v1_database_to_v2_preserves_matches_and_adds_ratings_tables(
         versions = [
             row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")
         ]
+        context_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'context_signals'"
+        ).fetchone()
     finally:
         conn.close()
-    assert versions == [1, 2]
+    assert versions == [1, 2, 3]
+    assert context_table is not None
 
 
 def test_all_matches_round_trips_fields_and_orders_chronologically(tmp_path: Path) -> None:

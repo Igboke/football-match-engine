@@ -6,15 +6,22 @@ Pure data + invariants: no I/O, no third-party imports, no framework types.
 import hashlib
 import math
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 
 from match_engine.domain.errors import (
     DomainError,
+    InvalidContextSignalError,
+    InvalidFixtureError,
     InvalidMatchError,
+    InvalidNewsItemError,
     InvalidOddsError,
     InvalidProbabilityError,
 )
+
+CONTEXT_SCORE_MIN = -3
+CONTEXT_SCORE_MAX = 3
+MAX_CONTEXT_REASONING_LENGTH = 280
 
 
 class Outcome(StrEnum):
@@ -160,6 +167,98 @@ class Match:
         if self.home_goals < self.away_goals:
             return Outcome.AWAY
         return Outcome.DRAW
+
+
+@dataclass(frozen=True, slots=True)
+class Fixture:
+    """An upcoming match to research: date, competition, and both teams."""
+
+    fixture_date: date
+    league_code: str
+    home_team: str
+    away_team: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fixture_date, date) or isinstance(self.fixture_date, datetime):
+            raise InvalidFixtureError("fixture_date must be a date")
+        if not self.league_code.strip():
+            raise InvalidFixtureError("league_code must not be empty")
+        if not self.home_team.strip() or not self.away_team.strip():
+            raise InvalidFixtureError("team names must not be empty")
+        if self.home_team == self.away_team:
+            raise InvalidFixtureError("home and away teams must differ")
+
+
+@dataclass(frozen=True, slots=True)
+class NewsItem:
+    """One recent news item for a team, normalized by a news adapter."""
+
+    title: str
+    url: str
+    source: str
+    published_at: datetime | None = None
+    summary: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.title.strip():
+            raise InvalidNewsItemError("news title must not be empty")
+        if not self.url.strip():
+            raise InvalidNewsItemError("news url must not be empty")
+        if not self.source.strip():
+            raise InvalidNewsItemError("news source must not be empty")
+        if not isinstance(self.summary, str):
+            raise InvalidNewsItemError("news summary must be a string")
+        if self.published_at is not None and (
+            not isinstance(self.published_at, datetime)
+            or self.published_at.tzinfo is None
+            or self.published_at.utcoffset() is None
+        ):
+            raise InvalidNewsItemError("published_at must be timezone-aware")
+
+
+@dataclass(frozen=True, slots=True)
+class ContextSignal:
+    """A bounded LLM research signal: team scores plus provenance."""
+
+    home_score: int
+    away_score: int
+    reasoning: str
+    source: str
+    model: str
+    created_at: datetime
+    content_hash: str
+
+    def __post_init__(self) -> None:
+        for name, score in (("home_score", self.home_score), ("away_score", self.away_score)):
+            if isinstance(score, bool) or not isinstance(score, int):
+                raise InvalidContextSignalError(f"{name} must be an integer")
+            if not CONTEXT_SCORE_MIN <= score <= CONTEXT_SCORE_MAX:
+                raise InvalidContextSignalError(
+                    f"{name} must be between {CONTEXT_SCORE_MIN} and {CONTEXT_SCORE_MAX}, "
+                    f"got {score!r}"
+                )
+        if not isinstance(self.reasoning, str) or not self.reasoning.strip():
+            raise InvalidContextSignalError("reasoning must be a non-empty string")
+        if len(self.reasoning) > MAX_CONTEXT_REASONING_LENGTH:
+            raise InvalidContextSignalError(
+                f"reasoning must be at most {MAX_CONTEXT_REASONING_LENGTH} characters"
+            )
+        for name, value in (("source", self.source), ("model", self.model)):
+            if not isinstance(value, str) or not value.strip():
+                raise InvalidContextSignalError(f"{name} must be a non-empty string")
+        if not isinstance(self.content_hash, str) or not self.content_hash.strip():
+            raise InvalidContextSignalError("content_hash must be a non-empty string")
+        if (
+            not isinstance(self.created_at, datetime)
+            or self.created_at.tzinfo is None
+            or self.created_at.utcoffset() is None
+        ):
+            raise InvalidContextSignalError("created_at must be timezone-aware")
+
+    @property
+    def score_difference(self) -> int:
+        """Net home-minus-away context score."""
+        return self.home_score - self.away_score
 
 
 def make_match_id(

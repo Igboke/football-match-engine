@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Recorded Team News - Example Sports</title>
+    <link>https://news.example.test/teams</link>
+    <description>Recorded RSS fixture for offline news tests.</description>
+    <item>
+      <title>Arsenal striker returns to full training before festive fixtures</title>
+      <link>https://news.example.test/arsenal-striker-returns</link>
+      <guid>https://news.example.test/arsenal-striker-returns</guid>
+      <pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate>
+      <description>&lt;p&gt;The forward has recovered from a minor knock.&lt;/p&gt;</description>
+      <source url="https://news.example.test">Example Sports</source>
+    </item>
+    <item>
+      <title>Manager backs young midfielder to start</title>
+      <link>https://news.example.test/manager-backs-midfielder</link>
+      <guid>https://news.example.test/manager-backs-midfielder</guid>
+      <pubDate>Tue, 22 Dec 2026 09:00:00 GMT</pubDate>
+      <description>No fresh injuries reported.</description>
+      <source url="https://news.example.test">Example Sports</source>
+    </item>
+    <item>
+      <title>Old pre-season story</title>
+      <link>https://news.example.test/old-story</link>
+      <guid>https://news.example.test/old-story</guid>
+      <pubDate>Mon, 01 Dec 2026 08:00:00 GMT</pubDate>
+      <description>This item is older than the seven-day lookback window.</description>
+      <source url="https://news.example.test">Example Sports</source>
+    </item>
+  </channel>
+</rss>

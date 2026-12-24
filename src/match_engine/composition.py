@@ -9,19 +9,28 @@ from dataclasses import dataclass
 
 from match_engine.adapters.ingest.football_data import FootballDataSource
 from match_engine.adapters.ingest.football_data_csv import FootballDataCsvParser
+from match_engine.adapters.llm.fallback import FallbackContextScorer
+from match_engine.adapters.llm.gemini import GeminiLlmClient
+from match_engine.adapters.llm.null import NullContextScorer
+from match_engine.adapters.llm.scorer import LlmContextScorer
 from match_engine.adapters.models.joblib_store import JoblibModelStore
 from match_engine.adapters.models.sklearn_trainer import SklearnModelTrainer
+from match_engine.adapters.news.rss import RssNewsProvider
 from match_engine.adapters.persistence.sqlite import (
+    SqliteContextSignalRepository,
     SqliteMatchRepository,
     SqliteRatingsRepository,
 )
 from match_engine.adapters.reporting.reliability import FileReportWriter
 from match_engine.adapters.system_clock import SystemClock
 from match_engine.adapters.system_info import SystemInfo
+from match_engine.application.errors import UnknownLlmProviderError
+from match_engine.application.ports import ContextScorer
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsUseCase
 from match_engine.application.use_cases.db_info import GetDbInfoUseCase
 from match_engine.application.use_cases.evaluate_model import EvaluateModelUseCase
 from match_engine.application.use_cases.ingest import IngestUseCase
+from match_engine.application.use_cases.research_context import ResearchContextUseCase
 from match_engine.application.use_cases.train_model import TrainModelUseCase
 from match_engine.config.leagues import load_leagues_config
 from match_engine.config.settings import Settings, get_settings
@@ -116,4 +125,48 @@ def build_evaluate_model_use_case(context: AppContext) -> EvaluateModelUseCase:
     """Wire evaluation metadata lookup against the artifacts directory."""
     return EvaluateModelUseCase(
         store=JoblibModelStore(context.settings.artifacts_dir),
+    )
+
+
+def build_context_signal_repository(settings: Settings) -> SqliteContextSignalRepository:
+    """Ensure the schema is migrated to v3 and return the signal cache repo."""
+    SqliteMatchRepository(settings.db_path).migrate()
+    return SqliteContextSignalRepository(settings.db_path)
+
+
+def build_context_scorer(settings: Settings) -> ContextScorer:
+    """Select the LLM scorer adapter from settings; no key -> neutral null scorer."""
+    provider = settings.llm_provider.strip().lower() or "gemini"
+    clock = SystemClock()
+    if provider in {"none", "null"}:
+        return NullContextScorer(clock=clock)
+    if provider != "gemini":
+        raise UnknownLlmProviderError(
+            f"unknown LLM provider {settings.llm_provider!r}; supported: gemini, none"
+        )
+    api_key = (
+        settings.gemini_api_key.get_secret_value().strip()
+        if settings.gemini_api_key is not None
+        else ""
+    )
+    if not api_key:
+        return NullContextScorer(clock=clock)
+    primary = LlmContextScorer(
+        llm=GeminiLlmClient(api_key=api_key, model=settings.llm_model),
+        clock=clock,
+    )
+    return FallbackContextScorer(
+        primary=primary,
+        fallback=NullContextScorer(clock=clock),
+        clock=clock,
+    )
+
+
+def build_research_context_use_case(context: AppContext) -> ResearchContextUseCase:
+    """Wire RSS news, signal cache, and configured LLM scorer for ``context``."""
+    settings = context.settings
+    return ResearchContextUseCase(
+        news=RssNewsProvider(raw_dir=settings.raw_dir / "news"),
+        signals=build_context_signal_repository(settings),
+        scorer=build_context_scorer(settings),
     )

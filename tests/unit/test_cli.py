@@ -9,11 +9,21 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import match_engine.composition as composition
 from match_engine.adapters.persistence.sqlite import SqliteMatchRepository
-from match_engine.application.dtos import IngestRecord, IngestStatus
+from match_engine.application.dtos import FixtureNews, IngestRecord, IngestStatus
 from match_engine.cli import app
 from match_engine.config.settings import get_settings
-from match_engine.domain.models import League, Match, Odds, Season, make_match_id
+from match_engine.domain.models import (
+    ContextSignal,
+    Fixture,
+    League,
+    Match,
+    NewsItem,
+    Odds,
+    Season,
+    make_match_id,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
@@ -29,7 +39,7 @@ ALL_COMMANDS = (
     "backtest",
     "version",
 )
-STUB_COMMANDS = ("context", "predict", "backtest")
+STUB_COMMANDS = ("predict", "backtest")
 
 
 def _seed_database(data_dir: Path) -> None:
@@ -186,7 +196,7 @@ def test_db_info_creates_migrated_database_and_reports_empty_state(
     result = runner.invoke(app, ["db-info"])
 
     assert result.exit_code == 0, result.output
-    assert "Schema version: 2" in result.output
+    assert "Schema version: 3" in result.output
     assert "Matches: 0" in result.output
     assert "No matches ingested yet." in result.output
     assert "Latest Elo run: none" in result.output
@@ -238,7 +248,7 @@ def test_ratings_prints_report_and_records_run(_isolated_settings: Path) -> None
 
     info = runner.invoke(app, ["db-info"])
     assert info.exit_code == 0, info.output
-    assert "Schema version: 2" in info.output
+    assert "Schema version: 3" in info.output
     assert "Latest Elo run:" in info.output
     assert "2 matches, 4 snapshots" in info.output
     assert '"k_factor": 20.0' in info.output
@@ -356,3 +366,141 @@ def test_train_and_evaluate_end_to_end(_isolated_settings: Path, tmp_path: Path)
     assert "Frequency baseline (pooled):" in evaluated.output
     assert "Walk-forward folds (selected config):" in evaluated.output
     assert "Feature experiments:" in evaluated.output
+
+
+class _FakeNewsProvider:
+    def __init__(self, *, raw_dir: Path) -> None:
+        del raw_dir
+        self.news = FixtureNews(
+            home_items=(
+                NewsItem(
+                    title="Arsenal striker returns to training",
+                    url="https://news.example.test/a",
+                    source="Example Sports",
+                    published_at=datetime(2026, 12, 21, 10, 0, tzinfo=UTC),
+                    summary="Back in full training.",
+                ),
+                NewsItem(
+                    title="Manager backs young midfielder",
+                    url="https://news.example.test/b",
+                    source="Example Sports",
+                    published_at=datetime(2026, 12, 22, 9, 0, tzinfo=UTC),
+                    summary="No fresh injuries.",
+                ),
+            ),
+            away_items=(
+                NewsItem(
+                    title="Chelsea defender suspended",
+                    url="https://news.example.test/c",
+                    source="Example Sports",
+                    published_at=datetime(2026, 12, 22, 11, 0, tzinfo=UTC),
+                    summary="One-match ban confirmed.",
+                ),
+            ),
+        )
+
+    def fetch(self, fixture: Fixture) -> FixtureNews:
+        del fixture
+        return self.news
+
+
+class _FakeContextScorer:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def score(
+        self,
+        fixture: Fixture,
+        news: FixtureNews,
+        *,
+        content_hash: str,
+    ) -> ContextSignal:
+        del fixture, news
+        self.calls += 1
+        return ContextSignal(
+            home_score=2,
+            away_score=-1,
+            reasoning="Home striker returns while the away defender is suspended.",
+            source="gemini",
+            model="gemini-2.5-flash",
+            created_at=datetime(2026, 12, 24, 12, 0, tzinfo=UTC),
+            content_hash=content_hash,
+        )
+
+
+def test_context_requires_a_fixture() -> None:
+    result = runner.invoke(app, ["context"])
+
+    assert result.exit_code == 1
+    assert "provide at least one --fixture" in result.output
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("not-a-fixture", "expected 'YYYY-MM-DD|LEAGUE|HOME|AWAY'"),
+        ("2026-13-40|E0|Arsenal|Chelsea", "invalid fixture date"),
+        ("2026-12-26|E0|Arsenal|Arsenal", "must differ"),
+    ],
+)
+def test_context_rejects_invalid_fixture_spec(raw: str, message: str) -> None:
+    result = runner.invoke(app, ["context", "--fixture", raw])
+
+    assert result.exit_code == 1
+    assert message in result.output
+
+
+def test_context_renders_signal_and_second_run_is_cached_offline(
+    _isolated_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scorer = _FakeContextScorer()
+    monkeypatch.setattr(composition, "RssNewsProvider", _FakeNewsProvider)
+    monkeypatch.setattr(composition, "build_context_scorer", lambda settings: scorer)
+    fixture = "2026-12-26|E0|Arsenal|Chelsea"
+
+    first = runner.invoke(app, ["context", "--fixture", fixture])
+
+    assert first.exit_code == 0, first.output
+    assert "Fixture: 2026-12-26 E0 Arsenal vs Chelsea" in first.output
+    assert "News: home=2 items, away=1 items" in first.output
+    assert (
+        "Context signal: home=+2, away=-1 (source=gemini, model=gemini-2.5-flash, cache=miss)"
+        in first.output
+    )
+    assert "Reasoning: Home striker returns while the away defender is suspended." in first.output
+    assert "Log-odds shift: +0.240" in first.output
+    assert "Content hash: " in first.output
+    assert scorer.calls == 1
+
+    second = runner.invoke(app, ["context", "--fixture", fixture])
+
+    assert second.exit_code == 0, second.output
+    assert "cache=hit" in second.output
+    assert "Log-odds shift: +0.240" in second.output
+    assert scorer.calls == 1
+    assert (_isolated_settings / "match_engine.db").exists()
+
+
+def test_context_supports_repeated_fixtures(
+    _isolated_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del _isolated_settings
+    scorer = _FakeContextScorer()
+    monkeypatch.setattr(composition, "RssNewsProvider", _FakeNewsProvider)
+    monkeypatch.setattr(composition, "build_context_scorer", lambda settings: scorer)
+
+    result = runner.invoke(
+        app,
+        [
+            "context",
+            "--fixture",
+            "2026-12-26|E0|Arsenal|Chelsea",
+            "--fixture",
+            "2026-12-27|SP1|Real Madrid|Sevilla",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Arsenal vs Chelsea" in result.output
+    assert "Real Madrid vs Sevilla" in result.output
+    assert scorer.calls == 2

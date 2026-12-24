@@ -31,3 +31,19 @@ class UnknownFeatureError(DomainError):
 
 class MissingEloSnapshotError(DomainError):
     """A match is missing home/away Elo snapshots required for features."""
+
+
+class InvalidFixtureError(DomainError):
+    """A fixture description violates a domain invariant."""
+
+
+class InvalidNewsItemError(DomainError):
+    """A news item has missing or malformed fields."""
+
+
+class InvalidContextSignalError(DomainError):
+    """A context signal has out-of-range scores or invalid metadata."""
+
+
+class InvalidAdjustmentConfigError(DomainError):
+    """The bounded context-adjustment configuration is invalid."""

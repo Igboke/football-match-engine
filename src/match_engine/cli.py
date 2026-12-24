@@ -5,6 +5,7 @@ result. Business logic, SQL, and HTTP belong in the layers below.
 """
 
 from dataclasses import replace
+from datetime import date
 from importlib.metadata import version as package_version
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from match_engine.application.dtos import ExperimentSummary, FoldSummary, ModelR
 from match_engine.application.errors import ApplicationError
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsReport
 from match_engine.application.use_cases.ingest import IngestReport, OutcomeStatus
+from match_engine.application.use_cases.research_context import ResearchContextReport
 from match_engine.application.use_cases.train_model import TrainModelConfig
 from match_engine.composition import (
     AppContext,
@@ -22,11 +24,13 @@ from match_engine.composition import (
     build_evaluate_model_use_case,
     build_ingest_use_case,
     build_ratings_use_case,
+    build_research_context_use_case,
     build_train_model_use_case,
 )
 from match_engine.config.settings import get_settings
 from match_engine.domain.elo import EloConfig, TeamRating
 from match_engine.domain.errors import DomainError
+from match_engine.domain.models import Fixture
 from match_engine.logging_setup import configure_logging
 
 app = typer.Typer(
@@ -391,10 +395,68 @@ def _render_experiment_row(experiment: ExperimentSummary) -> None:
 
 
 @app.command()
-def context(ctx: typer.Context) -> None:
-    """Fetch news and produce a context signal for fixtures (Phase 4)."""
-    _context(ctx)
-    raise _not_implemented("context", phase=4)
+def context(
+    ctx: typer.Context,
+    fixture: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--fixture",
+            help=(
+                "Fixture as 'YYYY-MM-DD|LEAGUE|HOME|AWAY' (repeatable), "
+                "e.g. '2026-12-26|E0|Arsenal|Chelsea'."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Fetch recent news and produce a schema-validated context signal."""
+    app_context = _context(ctx)
+    if not fixture:
+        raise _fail("provide at least one --fixture 'YYYY-MM-DD|LEAGUE|HOME|AWAY'")
+    try:
+        fixtures = tuple(_parse_fixture(raw) for raw in fixture)
+        report = build_research_context_use_case(app_context).run(fixtures)
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_context_report(report)
+
+
+def _parse_fixture(raw: str) -> Fixture:
+    parts = [part.strip() for part in raw.split("|")]
+    if len(parts) != 4 or not all(parts):
+        raise ValueError(f"invalid fixture {raw!r}; expected 'YYYY-MM-DD|LEAGUE|HOME|AWAY'")
+    try:
+        fixture_date = date.fromisoformat(parts[0])
+    except ValueError as exc:
+        raise ValueError(f"invalid fixture date {parts[0]!r}; expected YYYY-MM-DD") from exc
+    return Fixture(
+        fixture_date=fixture_date,
+        league_code=parts[1],
+        home_team=parts[2],
+        away_team=parts[3],
+    )
+
+
+def _render_context_report(report: ResearchContextReport) -> None:
+    for index, result in enumerate(report.results):
+        fixture = result.fixture
+        signal = result.signal
+        cache_status = "hit" if result.cache_hit else "miss"
+        typer.echo(
+            f"Fixture: {fixture.fixture_date.isoformat()} {fixture.league_code} "
+            f"{fixture.home_team} vs {fixture.away_team}"
+        )
+        typer.echo(
+            f"News: home={result.home_news_count} items, away={result.away_news_count} items"
+        )
+        typer.echo(
+            f"Context signal: home={signal.home_score:+d}, away={signal.away_score:+d} "
+            f"(source={signal.source}, model={signal.model}, cache={cache_status})"
+        )
+        typer.echo(f"Reasoning: {signal.reasoning}")
+        typer.echo(f"Log-odds shift: {result.log_odds_shift:+.3f}")
+        typer.echo(f"Content hash: {signal.content_hash}")
+        if index < len(report.results) - 1:
+            typer.echo("")
 
 
 @app.command()

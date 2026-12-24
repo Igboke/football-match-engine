@@ -12,7 +12,7 @@ class StubRepository:
         self.limit_seen: int | None = None
 
     def schema_version(self) -> int:
-        return 2
+        return 3
 
     def match_counts(self) -> tuple[MatchCount, ...]:
         return (
@@ -57,7 +57,7 @@ def test_db_info_totals_counts_and_passes_limit() -> None:
     info = use_case.run(limit=5)
 
     assert info.db_path == "data/match_engine.db"
-    assert info.schema_version == 2
+    assert info.schema_version == 3
     assert info.total_matches == 760
     assert len(info.counts) == 2
     assert info.recent_ingests == tuple(records)

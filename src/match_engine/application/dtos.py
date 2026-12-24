@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from match_engine.domain.models import Match
+from match_engine.domain.models import Match, NewsItem
 
 
 class IngestStatus(StrEnum):
@@ -183,3 +183,20 @@ class StoredModelRun:
     metadata: ModelRunMetadata
     artifact_dir: str
     model_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureNews:
+    """Recent news items collected for both sides of one fixture."""
+
+    home_items: tuple[NewsItem, ...]
+    away_items: tuple[NewsItem, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LlmCompletion:
+    """Raw structured-output text returned by an LLM provider client."""
+
+    text: str
+    provider: str
+    model: str

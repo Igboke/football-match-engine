@@ -7,14 +7,16 @@ layer that turns team news into a small structured signal, a prediction
 pipeline with confidence tiers, and an honest backtest against historical
 bookmaker odds.
 
-> **Status: Phase 3 — logistic regression & calibration complete.** Resumable
-> ingestion of 50 league-seasons (17,937 matches), a from-scratch Elo engine
+> **Status: Phase 4 — LLM research layer complete.** Resumable ingestion of 50
+> league-seasons (17,937 matches), a from-scratch Elo engine
 > (`match-engine ratings`, 35,874 chronological snapshots with the exact config
-> audited), and walk-forward calibrated training (`match-engine train`,
-> `match-engine evaluate`, 9 folds / 16,111 out-of-sample matches) are live.
-> Remaining commands exist as stubs until their phase lands.
+> audited), walk-forward calibrated training (`match-engine train`,
+> `match-engine evaluate`, 9 folds / 16,111 out-of-sample matches), and a
+> cached, provider-swappable news + LLM context layer (`match-engine context`,
+> schema v3) are live. Remaining commands exist as stubs until their phase
+> lands.
 
-## What it will do
+## What it does
 
 1. **Ingest** historical results and bookmaker odds from
    [football-data.co.uk](https://www.football-data.co.uk/data.php) into a local
@@ -25,12 +27,13 @@ bookmaker odds.
    (Elo gap, home advantage, recent scoring and shots-on-target form, rest
    days), validated walk-forward by season, with calibration measured and
    plotted.
-4. **Score context** from recent team news with an LLM that must return a
-   schema-validated JSON signal (−3…+3 per side), cached and failure-tolerant.
-5. **Predict** upcoming fixtures: calibrated probabilities, a bounded context
-   adjustment, a ranked list with HIGH / MEDIUM / LOW confidence tiers.
-6. **Backtest** out of sample: reliability, Brier score, log loss, and a
-   fixed-stake simulation per league, net of the bookmaker's margin.
+4. **Score context** from recent team news through a swappable LLM adapter
+   that must return a schema-validated JSON signal (−3…+3 per side), cached
+   by fixture + news content and failure-tolerant.
+5. **Predict** upcoming fixtures (Phase 5): calibrated probabilities, a bounded
+   context adjustment, a ranked list with HIGH / MEDIUM / LOW confidence tiers.
+6. **Backtest** out of sample (Phase 6): reliability, Brier score, log loss,
+   and a fixed-stake simulation per league, net of the bookmaker's margin.
 
 ## Architecture at a glance
 
@@ -87,6 +90,43 @@ recent goals form (it improved pooled log loss slightly but only 4/9 folds).
 Metrics are pre-margin probability quality only — no betting edge is claimed
 until the Phase 6 backtest.
 
+### Phase 4 research layer (live)
+
+`match-engine context --fixture 'YYYY-MM-DD|LEAGUE|HOME|AWAY'` (repeatable)
+fetches recent Google News RSS search results per team (`httpx` +
+`feedparser`, 7-day window, short-TTL atomic raw cache, retries/backoff), then
+asks the configured LLM provider for a strict JSON context signal
+(`home_score` and `away_score` integers in −3…+3, one-sentence `reasoning`).
+The Pydantic schema is enforced at the adapter boundary and re-validated in
+the domain; invalid JSON retries once, and any malformed response or provider
+failure degrades to a neutral `(0, 0)` signal with a logged warning. LLM
+providers sit behind `LlmClient` + `ContextScorer` ports: `GeminiLlmClient`
+is the default (`MATCH_ENGINE_LLM_PROVIDER=gemini`, optional
+`MATCH_ENGINE_GEMINI_API_KEY`; model selectable with
+`MATCH_ENGINE_LLM_MODEL`, default `gemini-2.5-flash`), `none`/`null` or a
+missing key selects the keyless `NullContextScorer`, and swapping vendors
+means adding one adapter file plus a branch in `composition.py` — prompt,
+schema, retry, fallback, cache, and mapping stay shared.
+
+Signals are cached in schema v3 (`context_signals`) keyed by SHA-256 of the
+fixture plus ordered news items, so an identical fixture + news set is served
+from cache without a second LLM call. Only validated provider signals are
+cached; neutral fallback/null signals are never cached, so a transient outage
+cannot poison the cache. The signal becomes a small symmetric tilt in
+home-vs-away log odds: `shift = clip(0.08·(home_score − away_score), −0.30,
++0.30)`, applied as `exp(±shift/2)` to home/away with draw kept, then
+renormalized — even an extreme or wrong signal can tilt the home:away odds
+ratio by at most `e^0.30 ≈ 1.35`, never override the model.
+
+Live-verified: an Arsenal vs Chelsea fixture returned a valid zero signal on
+the first call (`cache=miss`) and the identical result on the second
+(`cache=hit`, no LLM call); a no-news fixture and a Spanish-language news
+fixture both produced valid, sensible signals; a missing key and a forced
+provider error both yielded neutral zero adjustment without caching. Recorded
+offline fixtures cover valid, out-of-range, malformed, extra-key, no-news,
+contradictory-news, foreign-language, timeout, and retry cases — all 276
+tests run offline (`make check` green).
+
 ## Usage
 
 ```bash
@@ -98,8 +138,12 @@ uv run match-engine db-info     # ✅ Phase 1-2: DB counts, ingest log, latest E
 uv run match-engine ratings     # ✅ Phase 2: build chronological Elo snapshots
 uv run match-engine train       # ✅ Phase 3: walk-forward training + calibration (~24s)
 uv run match-engine evaluate    # ✅ Phase 3: verify + show latest model report
-uv run match-engine backtest    # ⏳ Phase 6: out-of-sample report per league (stub)
+uv run match-engine context --fixture '2026-12-26|E0|Arsenal|Chelsea'
+                                # ✅ Phase 4: RSS news + schema-validated context signal
+MATCH_ENGINE_LLM_PROVIDER=none uv run match-engine context --fixture '...'
+                                # ✅ Phase 4: keyless neutral (no LLM call)
 uv run match-engine predict --fixtures fixtures.csv   # ⏳ Phase 5: ranked sheet (stub)
+uv run match-engine backtest    # ⏳ Phase 6: out-of-sample report per league (stub)
 
 uv run pytest                   # offline test suite
 make check                      # lint + typecheck + tests
@@ -112,7 +156,7 @@ config/               league/season definitions and source settings
 src/match_engine/
   domain/             pure business rules (no I/O)
   application/        use cases and port protocols
-  adapters/           external implementations (data, DB, LLM, models)
+  adapters/           external implementations (data, DB, LLM, news, models, reports)
   config/             typed settings
   composition.py      composition root
   cli.py              command-line entry point
@@ -138,7 +182,7 @@ domain or application layers import anything they shouldn't.
 - [x] Phase 1 — data pipeline
 - [x] Phase 2 — Elo ratings
 - [x] Phase 3 — logistic regression and calibration
-- [ ] Phase 4 — LLM research layer
+- [x] Phase 4 — LLM research layer
 - [ ] Phase 5 — prediction pipeline
 - [ ] Phase 6 — backtest and evaluation
 - [ ] Phase 7 — `TRADEOFFS.md` and write-up

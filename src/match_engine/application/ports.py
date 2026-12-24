@@ -5,14 +5,16 @@ Concrete implementations live in ``match_engine.adapters`` and are chosen in
 Protocols, so tests can pass lightweight fakes and I/O details stay swappable.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Protocol
 
 from match_engine.application.dtos import (
     CalibrationMethod,
     EloRun,
+    FixtureNews,
     IngestRecord,
+    LlmCompletion,
     MatchCount,
     ModelKind,
     ModelRunMetadata,
@@ -23,7 +25,14 @@ from match_engine.application.dtos import (
 )
 from match_engine.domain.elo import EloSnapshot
 from match_engine.domain.features import FeatureRow
-from match_engine.domain.models import League, Match, Probabilities, Season
+from match_engine.domain.models import (
+    ContextSignal,
+    Fixture,
+    League,
+    Match,
+    Probabilities,
+    Season,
+)
 
 
 class Clock(Protocol):
@@ -192,4 +201,53 @@ class EnvironmentInfo(Protocol):
 
     def git_sha(self) -> str:
         """Return the current git commit SHA, or a clear placeholder."""
+        ...
+
+
+class NewsProvider(Protocol):
+    """Fetch recent news items for the home and away teams of a fixture."""
+
+    def fetch(self, fixture: Fixture) -> FixtureNews:
+        """Return normalized recent items; missing news is an empty tuple."""
+        ...
+
+
+class LlmClient(Protocol):
+    """Provider-specific structured-JSON generation behind one narrow seam."""
+
+    def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        schema: Mapping[str, object],
+        schema_name: str,
+    ) -> LlmCompletion:
+        """Return raw JSON text constrained by ``schema``; raise on failure."""
+        ...
+
+
+class ContextScorer(Protocol):
+    """Turn a fixture and its news into a schema-validated context signal."""
+
+    def score(
+        self,
+        fixture: Fixture,
+        news: FixtureNews,
+        *,
+        content_hash: str,
+    ) -> ContextSignal:
+        """Return a validated signal; failures are handled by wrapper adapters."""
+        ...
+
+
+class ContextSignalRepository(Protocol):
+    """Persistent cache of research signals keyed by fixture + news content."""
+
+    def get(self, content_hash: str) -> ContextSignal | None:
+        """Return the cached signal for ``content_hash``, or ``None``."""
+        ...
+
+    def save(self, fixture: Fixture, signal: ContextSignal) -> None:
+        """Persist one signal (idempotent by ``signal.content_hash``)."""
         ...

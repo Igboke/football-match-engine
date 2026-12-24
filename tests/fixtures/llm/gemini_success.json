@@ -1,0 +1,22 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "{\n  \"home_score\": 1,\n  \"away_score\": 0,\n  \"reasoning\": \"The home side has a key forward back in training while the visitors report no fresh availability boost.\"\n}"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 120,
+    "candidatesTokenCount": 42,
+    "totalTokenCount": 162
+  },
+  "modelVersion": "gemini-2.5-flash-recorded"
+}

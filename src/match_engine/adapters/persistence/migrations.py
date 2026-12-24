@@ -99,4 +99,29 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             """,
         ),
     ),
+    (
+        3,
+        (
+            """
+            CREATE TABLE context_signals (
+                content_hash TEXT PRIMARY KEY,
+                fixture_date TEXT NOT NULL,
+                league_code TEXT NOT NULL,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                home_score INTEGER NOT NULL CHECK (home_score BETWEEN -3 AND 3),
+                away_score INTEGER NOT NULL CHECK (away_score BETWEEN -3 AND 3),
+                reasoning TEXT NOT NULL,
+                source TEXT NOT NULL,
+                model TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                cached_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX idx_context_signals_fixture
+            ON context_signals(fixture_date, league_code, home_team, away_team)
+            """,
+        ),
+    ),
 )
