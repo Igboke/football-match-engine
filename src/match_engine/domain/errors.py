@@ -47,3 +47,7 @@ class InvalidContextSignalError(DomainError):
 
 class InvalidAdjustmentConfigError(DomainError):
     """The bounded context-adjustment configuration is invalid."""
+
+
+class InvalidPredictionError(DomainError):
+    """A prediction record violates a domain invariant."""

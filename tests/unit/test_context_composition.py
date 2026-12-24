@@ -11,12 +11,14 @@ from match_engine.adapters.llm.null import NullContextScorer
 from match_engine.adapters.persistence.sqlite import (
     SqliteContextSignalRepository,
     SqliteMatchRepository,
+    SqlitePredictionRepository,
 )
 from match_engine.application.dtos import FixtureNews
 from match_engine.application.errors import UnknownLlmProviderError
 from match_engine.composition import (
     build_context_scorer,
     build_context_signal_repository,
+    build_prediction_repository,
 )
 from match_engine.config.settings import Settings
 from match_engine.domain.models import Fixture
@@ -95,13 +97,13 @@ def test_default_model_setting_is_pinned() -> None:
     assert settings.gemini_api_key is None
 
 
-def test_build_context_signal_repository_migrates_to_v3(tmp_path: Path) -> None:
+def test_build_context_signal_repository_migrates_to_v4(tmp_path: Path) -> None:
     settings = Settings(_env_file=None, data_dir=tmp_path / "data")
 
     repository = build_context_signal_repository(settings)
 
     assert isinstance(repository, SqliteContextSignalRepository)
-    assert SqliteMatchRepository(settings.db_path).schema_version() == 3
+    assert SqliteMatchRepository(settings.db_path).schema_version() == 4
     assert repository.get("a" * 64) is None
 
 
@@ -117,3 +119,12 @@ def test_clock_bound_metadata_is_timezone_aware() -> None:
     assert signal.created_at.utcoffset() is not None
     assert signal.content_hash == "b" * 64
     assert abs((datetime.now(UTC) - signal.created_at).total_seconds()) < 60
+
+
+def test_build_prediction_repository_migrates_to_v4(tmp_path: Path) -> None:
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data")
+
+    repository = build_prediction_repository(settings)
+
+    assert isinstance(repository, SqlitePredictionRepository)
+    assert SqliteMatchRepository(settings.db_path).schema_version() == 4

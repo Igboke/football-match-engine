@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from match_engine.domain.models import Match, NewsItem
+from match_engine.domain.models import Fixture, Match, NewsItem
+from match_engine.domain.prediction import Prediction
 
 
 class IngestStatus(StrEnum):
@@ -200,3 +201,28 @@ class LlmCompletion:
     text: str
     provider: str
     model: str
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedFixture:
+    """A fixture omitted from predictions with its actionable reason."""
+
+    fixture: Fixture
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class PredictionSheet:
+    """Everything written to the prediction reports for one run."""
+
+    generated_at: datetime
+    model_run_id: str
+    model_kind: str
+    model_calibration: str
+    model_git_sha: str
+    tier_high_min: float
+    tier_medium_min: float
+    log_odds_per_point: float
+    max_log_odds_shift: float
+    predictions: tuple[Prediction, ...]
+    skipped: tuple[SkippedFixture, ...]

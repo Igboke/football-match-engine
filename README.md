@@ -7,13 +7,14 @@ layer that turns team news into a small structured signal, a prediction
 pipeline with confidence tiers, and an honest backtest against historical
 bookmaker odds.
 
-> **Status: Phase 4 — LLM research layer complete.** Resumable ingestion of 50
+> **Status: Phase 5 — prediction pipeline complete.** Resumable ingestion of 50
 > league-seasons (17,937 matches), a from-scratch Elo engine
 > (`match-engine ratings`, 35,874 chronological snapshots with the exact config
 > audited), walk-forward calibrated training (`match-engine train`,
-> `match-engine evaluate`, 9 folds / 16,111 out-of-sample matches), and a
-> cached, provider-swappable news + LLM context layer (`match-engine context`,
-> schema v3) are live. Remaining commands exist as stubs until their phase
+> `match-engine evaluate`, 9 folds / 16,111 out-of-sample matches), a cached,
+> provider-swappable news + LLM context layer (`match-engine context`), and a
+> ranked prediction pipeline (`match-engine predict --fixtures fixtures.csv`,
+> schema v4) are live. Remaining commands exist as stubs until their phase
 > lands.
 
 ## What it does
@@ -108,7 +109,7 @@ missing key selects the keyless `NullContextScorer`, and swapping vendors
 means adding one adapter file plus a branch in `composition.py` — prompt,
 schema, retry, fallback, cache, and mapping stay shared.
 
-Signals are cached in schema v3 (`context_signals`) keyed by SHA-256 of the
+Signals are cached in schema v4 (`context_signals`, introduced in v3) keyed by SHA-256 of the
 fixture plus ordered news items, so an identical fixture + news set is served
 from cache without a second LLM call. Only validated provider signals are
 cached; neutral fallback/null signals are never cached, so a transient outage
@@ -127,6 +128,45 @@ offline fixtures cover valid, out-of-range, malformed, extra-key, no-news,
 contradictory-news, foreign-language, timeout, and retry cases — all 276
 tests run offline (`make check` green).
 
+### Phase 5 prediction pipeline (live)
+
+`match-engine predict --fixtures fixtures.csv` (or `.json`) reads a user-supplied
+upcoming fixture list with fields `date,league,home_team,away_team` (extra
+columns/keys ignored; malformed rows fail with row context). Before any news or
+LLM work it verifies the fixture list is non-empty, a trained model exists and
+matches its metadata feature list, all fixture leagues are known, and Elo
+ratings exist. Per fixture it looks up each team's latest Elo strictly before
+kickoff, builds the same leak-free 12-value feature vector used in training
+from strictly earlier same-league matches (`data_as_of` records the latest
+replayed match date), predicts base H/D/A probabilities with the calibrated
+model, and reuses the cached research-context layer above. Final probabilities
+apply the same bounded log-odds tilt (neutral context leaves base exactly
+unchanged).
+
+Confidence tiers are fixed in domain constants (decision D-007, recorded before
+the first live sheet, not CLI knobs): **HIGH** max final probability ≥ 0.60,
+**MEDIUM** 0.45 ≤ max < 0.60, **LOW** < 0.45; predicted outcome is the argmax with
+HOME > DRAW > AWAY tie-break. Results are ranked by descending final max
+probability with deterministic tie-breaks (fixture date, league, teams). A
+missing Elo is handled explicitly: by default the fixture is marked
+**PROVISIONAL** (1500.0 default, reason recorded and warning logged) with a
+note in its "what would change this" field; `--missing-elo skip` omits it into
+the skipped list without model/news/LLM calls or persistence. The sheet includes
+base and final probabilities, tier, context source/model/scores/cache status,
+reasoning, and data freshness (`what_would_change_this`) so a human can sanity
+check it — no bets are placed.
+
+Every prediction is appended in one transaction to the schema v4 `predictions`
+table (append-only, with model run/SHA, base and final probabilities, full
+context provenance, provisional flag/reasons, `data_as_of`) for later
+prospective scoring. The latest sheet is written atomically to
+`reports/predictions.json` (schema version 1) and `reports/predictions.csv` and
+printed in ranked form. Live-verified on the real database (migrated in place
+v3 → v4 without re-ingest): Arsenal vs Chelsea returned HIGH 0.726 HOME and
+Liverpool vs Everton returned MEDIUM 0.538 HOME with neutral Gemini context
+from `/gemini-3.5-flash-lite`, first run cache miss, rerun cache hit, rows
+appended 2 + 2; 352 offline tests green (`make check`).
+
 ## Usage
 
 ```bash
@@ -142,7 +182,8 @@ uv run match-engine context --fixture '2026-12-26|E0|Arsenal|Chelsea'
                                 # ✅ Phase 4: RSS news + schema-validated context signal
 MATCH_ENGINE_LLM_PROVIDER=none uv run match-engine context --fixture '...'
                                 # ✅ Phase 4: keyless neutral (no LLM call)
-uv run match-engine predict --fixtures fixtures.csv   # ⏳ Phase 5: ranked sheet (stub)
+uv run match-engine predict --fixtures fixtures.csv   # ✅ Phase 5: ranked sheet + reports + persisted rows
+uv run match-engine predict --fixtures fixtures.csv --missing-elo skip  # omit fixtures with missing Elo
 uv run match-engine backtest    # ⏳ Phase 6: out-of-sample report per league (stub)
 
 uv run pytest                   # offline test suite
@@ -183,7 +224,7 @@ domain or application layers import anything they shouldn't.
 - [x] Phase 2 — Elo ratings
 - [x] Phase 3 — logistic regression and calibration
 - [x] Phase 4 — LLM research layer
-- [ ] Phase 5 — prediction pipeline
+- [x] Phase 5 — prediction pipeline
 - [ ] Phase 6 — backtest and evaluation
 - [ ] Phase 7 — `TRADEOFFS.md` and write-up
 

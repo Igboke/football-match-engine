@@ -74,12 +74,12 @@ def test_migration_is_versioned_and_idempotent(tmp_path: Path) -> None:
 
     assert repository.schema_version() == 0
     repository.migrate()
-    assert repository.schema_version() == 3
+    assert repository.schema_version() == 4
     repository.migrate()
-    assert repository.schema_version() == 3
+    assert repository.schema_version() == 4
 
     applied = _fetch_rows(db_path, "SELECT version FROM schema_migrations")
-    assert [row["version"] for row in applied] == [1, 2, 3]
+    assert [row["version"] for row in applied] == [1, 2, 3, 4]
 
 
 def test_save_season_round_trip(tmp_path: Path) -> None:
@@ -189,7 +189,7 @@ def test_data_persists_across_repository_instances(tmp_path: Path) -> None:
 
     second = SqliteMatchRepository(db_path)
 
-    assert second.schema_version() == 3
+    assert second.schema_version() == 4
     assert second.match_counts()[0].matches == 1
     assert len(second.recent_ingests()) == 1
 

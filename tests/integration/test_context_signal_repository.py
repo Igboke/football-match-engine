@@ -1,4 +1,4 @@
-"""SQLite context signal cache repository tests (schema v3)."""
+"""SQLite context signal cache repository tests (schema v3, migrated to v4)."""
 
 import sqlite3
 from datetime import UTC, date, datetime
@@ -38,7 +38,7 @@ def test_migrate_creates_context_signals_table(tmp_path: Path) -> None:
     repository = SqliteMatchRepository(db_path)
     repository.migrate()
 
-    assert repository.schema_version() == 3
+    assert repository.schema_version() == 4
     conn = sqlite3.connect(db_path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(context_signals)").fetchall()}

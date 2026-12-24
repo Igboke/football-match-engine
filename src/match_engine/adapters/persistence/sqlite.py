@@ -5,6 +5,7 @@ multi-statement writes are wrapped in explicit transactions, so a failed season
 ingest can never leave partial rows behind.
 """
 
+import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
@@ -16,6 +17,7 @@ from match_engine.adapters.persistence.migrations import MIGRATIONS
 from match_engine.application.dtos import EloRun, IngestRecord, IngestStatus, MatchCount
 from match_engine.domain.elo import EloSnapshot, Side
 from match_engine.domain.models import ContextSignal, Fixture, League, Match, Odds, Season
+from match_engine.domain.prediction import Prediction
 
 _UPSERT_MATCH_SQL = """
 INSERT INTO matches (
@@ -369,6 +371,70 @@ class SqliteContextSignalRepository:
                     cached_at,
                 ),
             )
+
+
+class SqlitePredictionRepository:
+    """Append-only persistence for completed prediction rows (schema v4)."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def save(self, predictions: Sequence[Prediction]) -> None:
+        rows = [_prediction_to_row(prediction) for prediction in predictions]
+        with closing(_connect(self._db_path)) as conn, _transaction(conn):
+            conn.executemany(_INSERT_PREDICTION_SQL, rows)
+
+
+_INSERT_PREDICTION_SQL = """
+INSERT INTO predictions (
+    predicted_at, fixture_date, league_code, home_team, away_team,
+    model_run_id, model_git_sha,
+    base_home, base_draw, base_away, final_home, final_draw, final_away,
+    predicted_outcome, confidence_tier,
+    context_home_score, context_away_score, context_reasoning,
+    context_source, context_model, context_created_at,
+    context_content_hash, context_cache_hit,
+    log_odds_shift, provisional, provisional_reasons,
+    data_as_of, what_would_change_this
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _prediction_to_row(prediction: Prediction) -> tuple[object, ...]:
+    fixture = prediction.fixture
+    signal = prediction.context_signal
+    base = prediction.base_probabilities
+    final = prediction.final_probabilities
+    return (
+        prediction.predicted_at.isoformat(),
+        fixture.fixture_date.isoformat(),
+        fixture.league_code,
+        fixture.home_team,
+        fixture.away_team,
+        prediction.model_run_id,
+        prediction.model_git_sha,
+        base.home,
+        base.draw,
+        base.away,
+        final.home,
+        final.draw,
+        final.away,
+        prediction.predicted_outcome.value,
+        prediction.confidence_tier.value,
+        signal.home_score,
+        signal.away_score,
+        signal.reasoning,
+        signal.source,
+        signal.model,
+        signal.created_at.isoformat(),
+        signal.content_hash,
+        1 if prediction.context_cache_hit else 0,
+        prediction.log_odds_shift,
+        1 if prediction.provisional else 0,
+        json.dumps(list(prediction.provisional_reasons)),
+        prediction.data_as_of.isoformat() if prediction.data_as_of is not None else None,
+        prediction.what_would_change_this,
+    )
 
 
 def _row_to_context_signal(row: sqlite3.Row) -> ContextSignal:

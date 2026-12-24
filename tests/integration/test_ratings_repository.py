@@ -148,7 +148,7 @@ def test_migrating_v1_database_to_latest_preserves_matches_and_adds_tables(
 
     repository.migrate()
 
-    assert repository.schema_version() == 3
+    assert repository.schema_version() == 4
     loaded = repository.all_matches()
     assert len(loaded) == 1
     assert loaded[0].match_id == legacy.match_id
@@ -170,7 +170,7 @@ def test_migrating_v1_database_to_latest_preserves_matches_and_adds_tables(
         ).fetchone()
     finally:
         conn.close()
-    assert versions == [1, 2, 3]
+    assert versions == [1, 2, 3, 4]
     assert context_table is not None
 
 

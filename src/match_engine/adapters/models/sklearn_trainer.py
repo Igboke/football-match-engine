@@ -19,7 +19,7 @@ from sklearn.preprocessing import StandardScaler
 
 from match_engine.application.dtos import CalibrationMethod, ModelKind
 from match_engine.application.ports import TrainedModel
-from match_engine.domain.features import FeatureRow, feature_index
+from match_engine.domain.features import FeatureRow, FixtureFeatureRow, feature_index
 from match_engine.domain.models import Outcome, Probabilities
 
 
@@ -154,7 +154,9 @@ class SklearnTrainedModel:
     def feature_names(self) -> tuple[str, ...]:
         return self._feature_names
 
-    def predict_proba(self, rows: Sequence[FeatureRow]) -> tuple[Probabilities, ...]:
+    def predict_proba(
+        self, rows: Sequence[FeatureRow | FixtureFeatureRow]
+    ) -> tuple[Probabilities, ...]:
         if not rows:
             return ()
         matrix = np.asarray(

@@ -1,5 +1,6 @@
 """CLI surface: commands exist, stubs fail loudly, real commands work offline."""
 
+import csv
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -39,7 +40,7 @@ ALL_COMMANDS = (
     "backtest",
     "version",
 )
-STUB_COMMANDS = ("predict", "backtest")
+STUB_COMMANDS = ("backtest",)
 
 
 def _seed_database(data_dir: Path) -> None:
@@ -196,7 +197,7 @@ def test_db_info_creates_migrated_database_and_reports_empty_state(
     result = runner.invoke(app, ["db-info"])
 
     assert result.exit_code == 0, result.output
-    assert "Schema version: 3" in result.output
+    assert "Schema version: 4" in result.output
     assert "Matches: 0" in result.output
     assert "No matches ingested yet." in result.output
     assert "Latest Elo run: none" in result.output
@@ -248,7 +249,7 @@ def test_ratings_prints_report_and_records_run(_isolated_settings: Path) -> None
 
     info = runner.invoke(app, ["db-info"])
     assert info.exit_code == 0, info.output
-    assert "Schema version: 3" in info.output
+    assert "Schema version: 4" in info.output
     assert "Latest Elo run:" in info.output
     assert "2 matches, 4 snapshots" in info.output
     assert '"k_factor": 20.0' in info.output
@@ -504,3 +505,315 @@ def test_context_supports_repeated_fixtures(
     assert "Arsenal vs Chelsea" in result.output
     assert "Real Madrid vs Sevilla" in result.output
     assert scorer.calls == 2
+
+
+class _RecordingNewsProvider(_FakeNewsProvider):
+    instances: list["_RecordingNewsProvider"] = []
+
+    def __init__(self, *, raw_dir: Path) -> None:
+        super().__init__(raw_dir=raw_dir)
+        self.fetched: list[Fixture] = []
+        _RecordingNewsProvider.instances.append(self)
+
+    def fetch(self, fixture: Fixture) -> FixtureNews:
+        self.fetched.append(fixture)
+        return super().fetch(fixture)
+
+
+def _write_fixture_csv(path: Path, rows: list[str]) -> Path:
+    path.write_text(
+        "date,league,home_team,away_team,note\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _metadata_path(tmp_path: Path) -> Path:
+    metadata_files = sorted((tmp_path / "artifacts").glob("*/metadata.json"))
+    assert len(metadata_files) == 1
+    return metadata_files[0]
+
+
+def _predictions_rows(db_path: Path) -> list[sqlite3.Row]:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(
+            "SELECT predicted_at, fixture_date, league_code, home_team, away_team, "
+            "model_run_id, base_home, base_draw, base_away, final_home, final_draw, "
+            "final_away, predicted_outcome, confidence_tier, context_home_score, "
+            "context_away_score, context_source, context_model, context_cache_hit, "
+            "log_odds_shift, provisional, provisional_reasons, data_as_of, "
+            "what_would_change_this FROM predictions ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def test_predict_end_to_end_offline_renders_reports_persists_and_appends(
+    _isolated_settings: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MATCH_ENGINE_LLM_PROVIDER", "none")
+    monkeypatch.setenv("MATCH_ENGINE_GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    _RecordingNewsProvider.instances = []
+    monkeypatch.setattr(composition, "RssNewsProvider", _RecordingNewsProvider)
+
+    _seed_two_seasons(_isolated_settings)
+    ratings = runner.invoke(app, ["ratings"])
+    assert ratings.exit_code == 0, ratings.output
+    trained = runner.invoke(app, ["train", "--seed", "7"])
+    assert trained.exit_code == 0, trained.output
+    metadata = json.loads(_metadata_path(tmp_path).read_text(encoding="utf-8"))
+    run_id = str(metadata["run_id"])
+
+    fixtures_path = _write_fixture_csv(
+        tmp_path / "fixtures.csv",
+        [
+            "2026-12-26,E0,Arsenal,Chelsea,derby",
+            "2026-12-27,E0,Liverpool,Everton,rivalry",
+            "2026-12-28,E0,Newcastle,Arsenal,newly promoted",
+        ],
+    )
+
+    result = runner.invoke(app, ["predict", "--fixtures", str(fixtures_path)])
+
+    assert result.exit_code == 0, result.output
+    output = result.output
+    assert "Prediction sheet: 3 prediction(s), 0 skipped" in output
+    assert (
+        f"Model: run={run_id}, kind={metadata['model_kind']}, "
+        f"calibration={metadata['calibration']}, git={metadata['git_sha']}" in output
+    )
+    assert "Tier thresholds: HIGH >= 0.60, MEDIUM >= 0.45, LOW below" in output
+    assert "Adjustment: shift = clip(0.08 * (home_score - away_score), +/-0.3) log-odds" in output
+    assert "Ranked predictions:" in output
+    assert "base H/D/A:" in output
+    assert "final H/D/A:" in output
+    assert "context: home=+0, away=+0, shift=+0.000, source=null, model=none, cache=miss" in output
+    assert "Reasoning: llm_unavailable" in output
+    assert "What would change this: llm_unavailable [context: null/none, scored " in output
+    assert "PROVISIONAL" in output
+    assert "provisional reasons: missing_home_elo" in output
+    assert "Skipped fixtures:" not in output
+    assert f"JSON report: {tmp_path / 'reports' / 'predictions.json'}" in output
+    assert f"CSV report: {tmp_path / 'reports' / 'predictions.csv'}" in output
+    assert "Persisted 3 prediction(s) in predictions table." in output
+
+    json_path = tmp_path / "reports" / "predictions.json"
+    csv_path = tmp_path / "reports" / "predictions.csv"
+    assert json_path.is_file() and csv_path.is_file()
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 1
+    assert payload["model"] == {
+        "run_id": run_id,
+        "kind": metadata["model_kind"],
+        "calibration": metadata["calibration"],
+        "git_sha": metadata["git_sha"],
+    }
+    assert payload["tier_thresholds"] == {"HIGH": 0.6, "MEDIUM": 0.45}
+    assert payload["adjustment"] == {
+        "log_odds_per_point": 0.08,
+        "max_log_odds_shift": 0.3,
+    }
+    assert payload["skipped"] == []
+    predictions = payload["predictions"]
+    assert [item["rank"] for item in predictions] == [1, 2, 3]
+    ordered_by_rank = sorted(
+        predictions,
+        key=lambda item: (
+            -max(item["final_probabilities"].values()),
+            item["fixture_date"],
+            item["league_code"],
+            item["home_team"],
+            item["away_team"],
+        ),
+    )
+    assert predictions == ordered_by_rank
+    for item in predictions:
+        base = item["base_probabilities"]
+        final = item["final_probabilities"]
+        assert base == final
+        assert sum(final.values()) == pytest.approx(1.0)
+        top = max(final.values())
+        expected_tier = "HIGH" if top >= 0.60 else "MEDIUM" if top >= 0.45 else "LOW"
+        assert item["confidence_tier"] == expected_tier
+        assert item["predicted_outcome"] in {"home", "draw", "away"}
+        assert item["context"]["source"] == "null"
+        assert item["context"]["model"] == "none"
+        assert item["context"]["home_score"] == 0
+        assert item["context"]["away_score"] == 0
+        assert item["context"]["reasoning"] == "llm_unavailable"
+        assert item["context"]["cache_hit"] is False
+        assert len(item["context"]["content_hash"]) == 64
+        assert item["log_odds_shift"] == 0.0
+        assert item["model_run_id"] == run_id
+        assert item["model_git_sha"] == metadata["git_sha"]
+        assert item["predicted_at"] == payload["generated_at"]
+        assert item["data_as_of"] == "2023-08-15"
+
+    provisional = next(item for item in predictions if item["home_team"] == "Newcastle")
+    regular = next(item for item in predictions if item["home_team"] == "Arsenal")
+    assert provisional["provisional"] is True
+    assert provisional["provisional_reasons"] == ["missing_home_elo"]
+    assert provisional["what_would_change_this"].endswith(" [provisional: missing_home_elo]")
+    assert regular["provisional"] is False
+    assert regular["provisional_reasons"] == []
+    assert regular["fixture_date"] == "2026-12-26"
+
+    with open(csv_path, newline="", encoding="utf-8") as handle:
+        csv_rows = list(csv.reader(handle))
+    assert len(csv_rows) == 4
+    assert csv_rows[0][0:7] == [
+        "rank",
+        "fixture_date",
+        "league_code",
+        "home_team",
+        "away_team",
+        "predicted_outcome",
+        "confidence_tier",
+    ]
+    assert {row[3] for row in csv_rows[1:]} == {"Arsenal", "Liverpool", "Newcastle"}
+
+    rows = _predictions_rows(_isolated_settings / "match_engine.db")
+    assert len(rows) == 3
+    assert [row["home_team"] for row in rows] == [item["home_team"] for item in predictions]
+    assert all(row["model_run_id"] == run_id for row in rows)
+    assert all(row["context_source"] == "null" for row in rows)
+    assert all(row["context_model"] == "none" for row in rows)
+    assert all(row["context_cache_hit"] == 0 for row in rows)
+    assert all(row["log_odds_shift"] == 0.0 for row in rows)
+    assert [row["provisional"] for row in rows] == [
+        1 if item["provisional"] else 0 for item in predictions
+    ]
+    assert [json.loads(row["provisional_reasons"]) for row in rows] == [
+        item["provisional_reasons"] for item in predictions
+    ]
+    assert all(row["data_as_of"] == "2023-08-15" for row in rows)
+    assert [row["what_would_change_this"] for row in rows] == [
+        item["what_would_change_this"] for item in predictions
+    ]
+
+    # A rerun appends new prediction rows but overwrites the latest report files.
+    again = runner.invoke(app, ["predict", "--fixtures", str(fixtures_path)])
+    assert again.exit_code == 0, again.output
+    assert len(_predictions_rows(_isolated_settings / "match_engine.db")) == 6
+    rewritten = json.loads(json_path.read_text(encoding="utf-8"))
+    assert len(rewritten["predictions"]) == 3
+    with open(csv_path, newline="", encoding="utf-8") as handle:
+        assert len(list(csv.reader(handle))) == 4
+
+
+def test_predict_missing_elo_skip_reports_skipped_without_news_or_persistence(
+    _isolated_settings: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MATCH_ENGINE_LLM_PROVIDER", "none")
+    monkeypatch.setenv("MATCH_ENGINE_GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    _RecordingNewsProvider.instances = []
+    monkeypatch.setattr(composition, "RssNewsProvider", _RecordingNewsProvider)
+    _seed_two_seasons(_isolated_settings)
+    assert runner.invoke(app, ["ratings"]).exit_code == 0
+    assert runner.invoke(app, ["train", "--seed", "7"]).exit_code == 0
+    fixtures_path = _write_fixture_csv(
+        tmp_path / "fixtures.csv",
+        [
+            "2026-12-26,E0,Newcastle,Arsenal,newly promoted",
+            "2026-12-27,E0,Liverpool,Everton,rivalry",
+        ],
+    )
+
+    result = runner.invoke(
+        app,
+        ["predict", "--fixtures", str(fixtures_path), "--missing-elo", "skip"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Prediction sheet: 1 prediction(s), 1 skipped" in result.output
+    assert "Skipped fixtures:" in result.output
+    assert "2026-12-26 E0 Newcastle vs Arsenal: missing_home_elo" in result.output
+    assert "Persisted 1 prediction(s) in predictions table." in result.output
+    payload = json.loads((tmp_path / "reports" / "predictions.json").read_text(encoding="utf-8"))
+    assert len(payload["predictions"]) == 1
+    assert payload["predictions"][0]["home_team"] == "Liverpool"
+    assert payload["skipped"] == [
+        {
+            "fixture_date": "2026-12-26",
+            "league_code": "E0",
+            "home_team": "Newcastle",
+            "away_team": "Arsenal",
+            "reason": "missing_home_elo",
+        }
+    ]
+    rows = _predictions_rows(_isolated_settings / "match_engine.db")
+    assert [row["home_team"] for row in rows] == ["Liverpool"]
+    assert len(_RecordingNewsProvider.instances) == 1
+    assert [fixture.home_team for fixture in _RecordingNewsProvider.instances[0].fetched] == [
+        "Liverpool"
+    ]
+
+    only_skipped = _write_fixture_csv(
+        tmp_path / "only-skipped.csv",
+        ["2026-12-28,E0,Newcastle,Arsenal,still no rating"],
+    )
+    skipped = runner.invoke(
+        app,
+        ["predict", "--fixtures", str(only_skipped), "--missing-elo", "skip"],
+    )
+    assert skipped.exit_code == 0, skipped.output
+    assert "Prediction sheet: 0 prediction(s), 1 skipped" in skipped.output
+    assert "No predictions produced." in skipped.output
+    assert len(_predictions_rows(_isolated_settings / "match_engine.db")) == 1
+    payload = json.loads((tmp_path / "reports" / "predictions.json").read_text(encoding="utf-8"))
+    assert payload["predictions"] == []
+    assert len(payload["skipped"]) == 1
+    assert _RecordingNewsProvider.instances[1].fetched == []
+
+
+def test_predict_rejects_missing_option_and_invalid_missing_elo_policy(tmp_path: Path) -> None:
+    missing = runner.invoke(app, ["predict"])
+    assert missing.exit_code == 1
+    assert "provide --fixtures PATH" in missing.output
+
+    bad = runner.invoke(
+        app,
+        ["predict", "--fixtures", str(tmp_path / "fixtures.csv"), "--missing-elo", "maybe"],
+    )
+    assert bad.exit_code == 1
+    assert "invalid --missing-elo 'maybe'" in bad.output
+
+
+def test_predict_reports_fixture_input_and_prerequisite_errors(
+    _isolated_settings: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MATCH_ENGINE_LLM_PROVIDER", "none")
+    monkeypatch.setenv("MATCH_ENGINE_GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.write_text("date,league,home_team,away_team\n", encoding="utf-8")
+    empty = runner.invoke(app, ["predict", "--fixtures", str(empty_csv)])
+    assert empty.exit_code == 1
+    assert "contains no fixtures" in empty.output
+
+    bad_csv = _write_fixture_csv(
+        tmp_path / "bad.csv",
+        ["2026-02-30,E0,Arsenal,Chelsea,bad date"],
+    )
+    bad = runner.invoke(app, ["predict", "--fixtures", str(bad_csv)])
+    assert bad.exit_code == 1
+    assert "row 2: invalid date '2026-02-30'" in bad.output
+
+    valid_csv = _write_fixture_csv(
+        tmp_path / "valid.csv",
+        ["2026-12-26,E0,Arsenal,Chelsea,valid"],
+    )
+    no_model = runner.invoke(app, ["predict", "--fixtures", str(valid_csv)])
+    assert no_model.exit_code == 1
+    assert "no trained model found" in no_model.output
+    assert "match-engine train" in no_model.output

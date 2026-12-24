@@ -24,7 +24,7 @@ from match_engine.domain.errors import (
     MissingEloSnapshotError,
     UnknownFeatureError,
 )
-from match_engine.domain.models import Match, Outcome
+from match_engine.domain.models import Fixture, Match, Outcome
 
 ELO_FEATURES: tuple[str, ...] = ("elo_diff", "home_advantage")
 FORM_FEATURES: tuple[str, ...] = (
@@ -88,6 +88,22 @@ class FeatureRow:
         return self.features[feature_index(name)]
 
 
+@dataclass(frozen=True, slots=True)
+class FixtureFeatureRow:
+    """An upcoming fixture's as-of feature vector plus data freshness.
+
+    ``data_as_of`` is the latest stored match date in the fixture's league
+    strictly before the fixture date, or ``None`` when no earlier match exists.
+    """
+
+    features: tuple[float, ...]
+    data_as_of: date | None
+
+    def feature(self, name: str) -> float:
+        """Return one named feature from this row."""
+        return self.features[feature_index(name)]
+
+
 def feature_index(name: str) -> int:
     """Return the column index of a feature name in ``FEATURE_NAMES``."""
     try:
@@ -141,20 +157,15 @@ def build_feature_rows(
             away_key = (match.league_code, match.away_team)
             home_history = histories.get(home_key, [])
             away_history = histories.get(away_key, [])
-
-            features = (
-                home_snapshot.rating_before - away_snapshot.rating_before,
-                1.0,
-                _mean_goals_for(home_history),
-                _mean_goals_against(home_history),
-                _mean_goals_for(away_history),
-                _mean_goals_against(away_history),
-                _rest_days(last_played.get(home_key), day, cfg),
-                _rest_days(last_played.get(away_key), day, cfg),
-                _mean_shots_for(home_history),
-                _mean_shots_against(home_history),
-                _mean_shots_for(away_history),
-                _mean_shots_against(away_history),
+            features = _feature_vector(
+                home_rating=home_snapshot.rating_before,
+                away_rating=away_snapshot.rating_before,
+                home_history=home_history,
+                away_history=away_history,
+                home_last_played=last_played.get(home_key),
+                away_last_played=last_played.get(away_key),
+                match_date=day,
+                config=cfg,
             )
             rows.append(
                 FeatureRow(
@@ -198,6 +209,110 @@ def build_feature_rows(
         position = end
 
     return tuple(rows)
+
+
+def build_fixture_feature_row(
+    matches: Sequence[Match],
+    fixture: Fixture,
+    *,
+    home_rating: float,
+    away_rating: float,
+    config: FeatureConfig | None = None,
+) -> FixtureFeatureRow:
+    """Build one upcoming fixture's feature row from strictly earlier matches.
+
+    Only stored matches in the fixture's league with
+    ``match_date < fixture.fixture_date`` are replayed. Matches on the fixture
+    date itself and later are excluded, matching the training builder's
+    same-day exclusion rule. The supplied ratings are the latest post-match
+    ratings strictly before the fixture date (or documented provisional
+    defaults chosen by the caller).
+    """
+    cfg = config if config is not None else FeatureConfig()
+    ordered = sorted(
+        (
+            match
+            for match in matches
+            if match.league_code == fixture.league_code and match.match_date < fixture.fixture_date
+        ),
+        key=lambda match: (match.match_date, match.match_id),
+    )
+    histories: dict[str, list[_TeamMatch]] = {}
+    last_played: dict[str, date] = {}
+    data_as_of: date | None = ordered[-1].match_date if ordered else None
+
+    position = 0
+    while position < len(ordered):
+        day = ordered[position].match_date
+        end = position
+        while end < len(ordered) and ordered[end].match_date == day:
+            end += 1
+        # Update state only after every fixture of the day is replayed.
+        for match in ordered[position:end]:
+            home_sot = match.shots_on_target_home
+            away_sot = match.shots_on_target_away
+            _append_history(
+                histories.setdefault(match.home_team, []),
+                _TeamMatch(
+                    goals_for=match.home_goals,
+                    goals_against=match.away_goals,
+                    shots_for=home_sot,
+                    shots_against=away_sot,
+                ),
+                cfg.form_window,
+            )
+            _append_history(
+                histories.setdefault(match.away_team, []),
+                _TeamMatch(
+                    goals_for=match.away_goals,
+                    goals_against=match.home_goals,
+                    shots_for=away_sot,
+                    shots_against=home_sot,
+                ),
+                cfg.form_window,
+            )
+            last_played[match.home_team] = day
+            last_played[match.away_team] = day
+        position = end
+
+    features = _feature_vector(
+        home_rating=home_rating,
+        away_rating=away_rating,
+        home_history=histories.get(fixture.home_team, []),
+        away_history=histories.get(fixture.away_team, []),
+        home_last_played=last_played.get(fixture.home_team),
+        away_last_played=last_played.get(fixture.away_team),
+        match_date=fixture.fixture_date,
+        config=cfg,
+    )
+    return FixtureFeatureRow(features=features, data_as_of=data_as_of)
+
+
+def _feature_vector(
+    *,
+    home_rating: float,
+    away_rating: float,
+    home_history: Sequence[_TeamMatch],
+    away_history: Sequence[_TeamMatch],
+    home_last_played: date | None,
+    away_last_played: date | None,
+    match_date: date,
+    config: FeatureConfig,
+) -> tuple[float, ...]:
+    return (
+        home_rating - away_rating,
+        1.0,
+        _mean_goals_for(home_history),
+        _mean_goals_against(home_history),
+        _mean_goals_for(away_history),
+        _mean_goals_against(away_history),
+        _rest_days(home_last_played, match_date, config),
+        _rest_days(away_last_played, match_date, config),
+        _mean_shots_for(home_history),
+        _mean_shots_against(home_history),
+        _mean_shots_for(away_history),
+        _mean_shots_against(away_history),
+    )
 
 
 def _append_history(history: list[_TeamMatch], entry: _TeamMatch, window: int) -> None:

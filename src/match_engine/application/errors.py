@@ -47,3 +47,11 @@ class InvalidContextResponseError(ApplicationError):
 
 class UnknownLlmProviderError(ApplicationError):
     """The configured LLM provider name has no registered adapter."""
+
+
+class FixtureInputError(ApplicationError):
+    """A fixture input file is missing, malformed, or contains no fixtures."""
+
+
+class UnknownLeagueError(ApplicationError):
+    """A fixture refers to a league with no stored matches."""

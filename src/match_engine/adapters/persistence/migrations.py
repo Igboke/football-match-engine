@@ -124,4 +124,51 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             """,
         ),
     ),
+    (
+        4,
+        (
+            """
+            CREATE TABLE predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                predicted_at TEXT NOT NULL,
+                fixture_date TEXT NOT NULL,
+                league_code TEXT NOT NULL,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                model_run_id TEXT NOT NULL,
+                model_git_sha TEXT NOT NULL,
+                base_home REAL NOT NULL,
+                base_draw REAL NOT NULL,
+                base_away REAL NOT NULL,
+                final_home REAL NOT NULL,
+                final_draw REAL NOT NULL,
+                final_away REAL NOT NULL,
+                predicted_outcome TEXT NOT NULL
+                    CHECK (predicted_outcome IN ('home', 'draw', 'away')),
+                confidence_tier TEXT NOT NULL
+                    CHECK (confidence_tier IN ('HIGH', 'MEDIUM', 'LOW')),
+                context_home_score INTEGER NOT NULL
+                    CHECK (context_home_score BETWEEN -3 AND 3),
+                context_away_score INTEGER NOT NULL
+                    CHECK (context_away_score BETWEEN -3 AND 3),
+                context_reasoning TEXT NOT NULL,
+                context_source TEXT NOT NULL,
+                context_model TEXT NOT NULL,
+                context_created_at TEXT NOT NULL,
+                context_content_hash TEXT NOT NULL,
+                context_cache_hit INTEGER NOT NULL CHECK (context_cache_hit IN (0, 1)),
+                log_odds_shift REAL NOT NULL,
+                provisional INTEGER NOT NULL CHECK (provisional IN (0, 1)),
+                provisional_reasons TEXT NOT NULL,
+                data_as_of TEXT,
+                what_would_change_this TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX idx_predictions_fixture
+            ON predictions(fixture_date, league_code, home_team, away_team)
+            """,
+            "CREATE INDEX idx_predictions_model_run ON predictions(model_run_id)",
+        ),
+    ),
 )

@@ -20,10 +20,12 @@ from match_engine.domain.features import (
     REST_FEATURES,
     SHOTS_FEATURES,
     FeatureConfig,
+    FixtureFeatureRow,
     build_feature_rows,
+    build_fixture_feature_row,
     feature_index,
 )
-from match_engine.domain.models import Match, Odds, Outcome, make_match_id
+from match_engine.domain.models import Fixture, Match, Odds, Outcome, make_match_id
 
 
 def _match(
@@ -281,3 +283,111 @@ def test_missing_or_incomplete_elo_snapshots_raise() -> None:
     home_only = (_snapshots([match])[0],)
     with pytest.raises(MissingEloSnapshotError):
         build_feature_rows([match], home_only)
+
+
+def test_fixture_feature_builder_replays_historical_match_features_exactly() -> None:
+    matches = [
+        _match("Arsenal", "Chelsea", 2, 0, day=1, shots_home=5, shots_away=2),
+        _match("Liverpool", "Everton", 1, 1, day=1, shots_home=3, shots_away=4),
+        _match("Arsenal", "Liverpool", 1, 3, day=2, shots_home=2, shots_away=6),
+        _match("Chelsea", "Everton", 0, 2, day=4, shots_home=1, shots_away=3),
+        _match("Arsenal", "Chelsea", 4, 0, day=5, shots_home=7, shots_away=1),
+    ]
+    before: dict[tuple[str, Side], float] = {}
+    for index, match in enumerate(matches):
+        before[(match.match_id, Side.HOME)] = 1600.0 + index * 7.0
+        before[(match.match_id, Side.AWAY)] = 1525.0 - index * 3.0
+    snapshots = _snapshots(matches, before)
+    snapshot_by_key = {(snapshot.match_id, snapshot.side): snapshot for snapshot in snapshots}
+    rows = build_feature_rows(matches, snapshots)
+
+    for match, row in zip(matches, rows, strict=True):
+        fixture = Fixture(
+            fixture_date=match.match_date,
+            league_code=match.league_code,
+            home_team=match.home_team,
+            away_team=match.away_team,
+        )
+        fixture_row = build_fixture_feature_row(
+            matches,
+            fixture,
+            home_rating=snapshot_by_key[(match.match_id, Side.HOME)].rating_before,
+            away_rating=snapshot_by_key[(match.match_id, Side.AWAY)].rating_before,
+        )
+
+        assert isinstance(fixture_row, FixtureFeatureRow)
+        assert fixture_row.features == row.features
+        earlier_dates = [
+            other.match_date
+            for other in matches
+            if other.league_code == match.league_code and other.match_date < match.match_date
+        ]
+        assert fixture_row.data_as_of == (max(earlier_dates) if earlier_dates else None)
+
+
+def test_fixture_feature_builder_excludes_same_day_future_and_other_leagues() -> None:
+    past = _match("Arsenal", "Chelsea", 2, 0, day=1, shots_home=4, shots_away=1)
+    same_day = _match("Arsenal", "Liverpool", 5, 0, day=5, shots_home=9, shots_away=0)
+    future = _match("Arsenal", "Everton", 4, 0, day=6, shots_home=8, shots_away=1)
+    other_league = _match(
+        "Arsenal",
+        "Chelsea",
+        7,
+        0,
+        day=2,
+        league_code="SP1",
+        shots_home=10,
+        shots_away=0,
+    )
+    fixture = Fixture(
+        fixture_date=date(2023, 8, 5),
+        league_code="E0",
+        home_team="Arsenal",
+        away_team="Liverpool",
+    )
+
+    row = build_fixture_feature_row(
+        [same_day, future, other_league, past],
+        fixture,
+        home_rating=1620.0,
+        away_rating=1510.0,
+    )
+
+    assert row.data_as_of == date(2023, 8, 1)
+    assert row.feature("elo_diff") == pytest.approx(110.0)
+    assert row.feature("home_form_gf5") == pytest.approx(2.0)
+    assert row.feature("home_form_ga5") == 0.0
+    assert row.feature("home_sot_form_for5") == pytest.approx(4.0)
+    assert row.feature("home_sot_form_against5") == pytest.approx(1.0)
+    assert row.feature("home_rest_days") == pytest.approx(4.0)
+    # Liverpool has no earlier E0 history.
+    assert row.feature("away_form_gf5") == 0.0
+    assert row.feature("away_rest_days") == 14.0
+
+
+def test_fixture_feature_builder_defaults_when_no_prior_history_exists() -> None:
+    same_day = _match("Arsenal", "Chelsea", 2, 0, day=5)
+    fixture = Fixture(
+        fixture_date=date(2023, 8, 5),
+        league_code="E0",
+        home_team="Arsenal",
+        away_team="Chelsea",
+    )
+
+    row = build_fixture_feature_row(
+        [same_day],
+        fixture,
+        home_rating=1500.0,
+        away_rating=1500.0,
+        config=FeatureConfig(default_rest_days=13.0),
+    )
+
+    assert row.data_as_of is None
+    assert row.feature("elo_diff") == 0.0
+    assert row.feature("home_advantage") == 1.0
+    for name in FORM_FEATURES:
+        assert row.feature(name) == 0.0
+    for name in SHOTS_FEATURES:
+        assert row.feature(name) == 0.0
+    assert row.feature("home_rest_days") == 13.0
+    assert row.feature("away_rest_days") == 13.0

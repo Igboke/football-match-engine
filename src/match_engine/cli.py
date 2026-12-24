@@ -7,6 +7,7 @@ result. Business logic, SQL, and HTTP belong in the layers below.
 from dataclasses import replace
 from datetime import date
 from importlib.metadata import version as package_version
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -15,6 +16,11 @@ from match_engine.application.dtos import ExperimentSummary, FoldSummary, ModelR
 from match_engine.application.errors import ApplicationError
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsReport
 from match_engine.application.use_cases.ingest import IngestReport, OutcomeStatus
+from match_engine.application.use_cases.predict import (
+    MissingEloPolicy,
+    PredictConfig,
+    PredictReport,
+)
 from match_engine.application.use_cases.research_context import ResearchContextReport
 from match_engine.application.use_cases.train_model import TrainModelConfig
 from match_engine.composition import (
@@ -23,6 +29,7 @@ from match_engine.composition import (
     build_db_info_use_case,
     build_evaluate_model_use_case,
     build_ingest_use_case,
+    build_predict_use_case,
     build_ratings_use_case,
     build_research_context_use_case,
     build_train_model_use_case,
@@ -460,10 +467,105 @@ def _render_context_report(report: ResearchContextReport) -> None:
 
 
 @app.command()
-def predict(ctx: typer.Context) -> None:
-    """Produce a ranked prediction sheet for upcoming fixtures (Phase 5)."""
-    _context(ctx)
-    raise _not_implemented("predict", phase=5)
+def predict(
+    ctx: typer.Context,
+    fixtures: Annotated[
+        Path | None,
+        typer.Option(
+            "--fixtures",
+            help="CSV or JSON fixture list with date,league,home_team,away_team.",
+        ),
+    ] = None,
+    missing_elo: Annotated[
+        str,
+        typer.Option(
+            "--missing-elo",
+            help="Missing-rating policy: provisional (default) or skip.",
+        ),
+    ] = "provisional",
+) -> None:
+    """Produce a ranked, persisted prediction sheet for upcoming fixtures."""
+    context = _context(ctx)
+    if fixtures is None:
+        raise _fail("provide --fixtures PATH to a .csv or .json fixture list")
+    try:
+        policy = MissingEloPolicy(missing_elo.strip().lower())
+    except ValueError as exc:
+        raise _fail(
+            f"invalid --missing-elo {missing_elo!r}; choose 'provisional' or 'skip'"
+        ) from exc
+    try:
+        report = build_predict_use_case(context, fixtures_path=fixtures).run(
+            PredictConfig(missing_elo=policy)
+        )
+    except (ApplicationError, DomainError, OSError, ValueError) as exc:
+        raise _fail(str(exc)) from exc
+    _render_predict_report(report)
+
+
+def _render_predict_report(report: PredictReport) -> None:
+    sheet = report.sheet
+    typer.echo(
+        f"Prediction sheet: {len(sheet.predictions)} prediction(s), {len(sheet.skipped)} skipped"
+    )
+    typer.echo(
+        f"Model: run={sheet.model_run_id}, kind={sheet.model_kind}, "
+        f"calibration={sheet.model_calibration}, git={sheet.model_git_sha}"
+    )
+    typer.echo(
+        f"Tier thresholds: HIGH >= {sheet.tier_high_min:.2f}, "
+        f"MEDIUM >= {sheet.tier_medium_min:.2f}, LOW below"
+    )
+    typer.echo(
+        f"Adjustment: shift = clip({sheet.log_odds_per_point:g} * "
+        f"(home_score - away_score), +/-{sheet.max_log_odds_shift:g}) log-odds"
+    )
+    if sheet.predictions:
+        typer.echo("")
+        typer.echo("Ranked predictions:")
+        for prediction in sheet.predictions:
+            fixture = prediction.fixture
+            base = prediction.base_probabilities
+            final = prediction.final_probabilities
+            signal = prediction.context_signal
+            top = max(final.as_tuple())
+            provisional = " PROVISIONAL" if prediction.provisional else ""
+            typer.echo(
+                f"  {prediction.rank:>2}. {fixture.fixture_date.isoformat()} "
+                f"{fixture.league_code:<4} {fixture.home_team} vs {fixture.away_team} "
+                f"-> {prediction.predicted_outcome.value.upper()} "
+                f"[{prediction.confidence_tier.value}] max={top:.3f}{provisional}"
+            )
+            typer.echo(f"      base H/D/A: {base.home:.3f} / {base.draw:.3f} / {base.away:.3f}")
+            typer.echo(f"      final H/D/A: {final.home:.3f} / {final.draw:.3f} / {final.away:.3f}")
+            cache_status = "hit" if prediction.context_cache_hit else "miss"
+            typer.echo(
+                f"      context: home={signal.home_score:+d}, away={signal.away_score:+d}, "
+                f"shift={prediction.log_odds_shift:+.3f}, source={signal.source}, "
+                f"model={signal.model}, cache={cache_status}"
+            )
+            if prediction.provisional:
+                typer.echo(
+                    f"      provisional reasons: {', '.join(prediction.provisional_reasons)}"
+                )
+            typer.echo(f"      Reasoning: {signal.reasoning}")
+            typer.echo(f"      What would change this: {prediction.what_would_change_this}")
+    else:
+        typer.echo("")
+        typer.echo("No predictions produced.")
+    if sheet.skipped:
+        typer.echo("")
+        typer.echo("Skipped fixtures:")
+        for skipped in sheet.skipped:
+            fixture = skipped.fixture
+            typer.echo(
+                f"  {fixture.fixture_date.isoformat()} {fixture.league_code} "
+                f"{fixture.home_team} vs {fixture.away_team}: {skipped.reason}"
+            )
+    typer.echo("")
+    typer.echo(f"JSON report: {report.json_path}")
+    typer.echo(f"CSV report: {report.csv_path}")
+    typer.echo(f"Persisted {len(sheet.predictions)} prediction(s) in predictions table.")
 
 
 @app.command()

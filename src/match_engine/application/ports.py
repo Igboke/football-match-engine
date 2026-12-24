@@ -18,13 +18,14 @@ from match_engine.application.dtos import (
     MatchCount,
     ModelKind,
     ModelRunMetadata,
+    PredictionSheet,
     RawDownload,
     ReliabilityPoint,
     SeasonParseResult,
     StoredModelRun,
 )
 from match_engine.domain.elo import EloSnapshot
-from match_engine.domain.features import FeatureRow
+from match_engine.domain.features import FeatureRow, FixtureFeatureRow
 from match_engine.domain.models import (
     ContextSignal,
     Fixture,
@@ -33,6 +34,7 @@ from match_engine.domain.models import (
     Probabilities,
     Season,
 )
+from match_engine.domain.prediction import Prediction
 
 
 class Clock(Protocol):
@@ -146,7 +148,9 @@ class TrainedModel(Protocol):
         """Feature columns, in the order the model expects."""
         ...
 
-    def predict_proba(self, rows: Sequence[FeatureRow]) -> tuple[Probabilities, ...]:
+    def predict_proba(
+        self, rows: Sequence[FeatureRow | FixtureFeatureRow]
+    ) -> tuple[Probabilities, ...]:
         """Return one calibrated probability triple per feature row."""
         ...
 
@@ -250,4 +254,36 @@ class ContextSignalRepository(Protocol):
 
     def save(self, fixture: Fixture, signal: ContextSignal) -> None:
         """Persist one signal (idempotent by ``signal.content_hash``)."""
+        ...
+
+
+class FixtureSource(Protocol):
+    """Provides the upcoming fixtures a prediction run should score."""
+
+    def load(self) -> tuple[Fixture, ...]:
+        """Return fixtures in input order; raise on missing or malformed input."""
+        ...
+
+
+class PredictionRepository(Protocol):
+    """Append-only persistence boundary for completed prediction rows."""
+
+    def save(self, predictions: Sequence[Prediction]) -> None:
+        """Append all prediction rows in one transaction."""
+        ...
+
+
+class PredictionReportWriter(Protocol):
+    """Writes the human-readable JSON and CSV prediction sheet to disk."""
+
+    def write(self, sheet: PredictionSheet) -> tuple[str, str]:
+        """Persist the sheet atomically; return ``(json_path, csv_path)``."""
+        ...
+
+
+class OperationalLogger(Protocol):
+    """Structured warning sink for non-fatal application observations."""
+
+    def warning(self, event: str, **fields: object) -> None:
+        """Emit one warning event with structured fields."""
         ...

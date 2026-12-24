@@ -6,7 +6,9 @@ database, or model store is swapped, only this file and a new adapter change.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
+from match_engine.adapters.fixtures.file_source import FileFixtureSource
 from match_engine.adapters.ingest.football_data import FootballDataSource
 from match_engine.adapters.ingest.football_data_csv import FootballDataCsvParser
 from match_engine.adapters.llm.fallback import FallbackContextScorer
@@ -19,17 +21,21 @@ from match_engine.adapters.news.rss import RssNewsProvider
 from match_engine.adapters.persistence.sqlite import (
     SqliteContextSignalRepository,
     SqliteMatchRepository,
+    SqlitePredictionRepository,
     SqliteRatingsRepository,
 )
+from match_engine.adapters.reporting.predictions import FilePredictionReportWriter
 from match_engine.adapters.reporting.reliability import FileReportWriter
 from match_engine.adapters.system_clock import SystemClock
 from match_engine.adapters.system_info import SystemInfo
+from match_engine.adapters.system_logger import StructlogLogger
 from match_engine.application.errors import UnknownLlmProviderError
 from match_engine.application.ports import ContextScorer
 from match_engine.application.use_cases.compute_ratings import ComputeRatingsUseCase
 from match_engine.application.use_cases.db_info import GetDbInfoUseCase
 from match_engine.application.use_cases.evaluate_model import EvaluateModelUseCase
 from match_engine.application.use_cases.ingest import IngestUseCase
+from match_engine.application.use_cases.predict import PredictUseCase
 from match_engine.application.use_cases.research_context import ResearchContextUseCase
 from match_engine.application.use_cases.train_model import TrainModelUseCase
 from match_engine.config.leagues import load_leagues_config
@@ -129,7 +135,7 @@ def build_evaluate_model_use_case(context: AppContext) -> EvaluateModelUseCase:
 
 
 def build_context_signal_repository(settings: Settings) -> SqliteContextSignalRepository:
-    """Ensure the schema is migrated to v3 and return the signal cache repo."""
+    """Ensure the schema is current and return the signal cache repository."""
     SqliteMatchRepository(settings.db_path).migrate()
     return SqliteContextSignalRepository(settings.db_path)
 
@@ -169,4 +175,26 @@ def build_research_context_use_case(context: AppContext) -> ResearchContextUseCa
         news=RssNewsProvider(raw_dir=settings.raw_dir / "news"),
         signals=build_context_signal_repository(settings),
         scorer=build_context_scorer(settings),
+    )
+
+
+def build_prediction_repository(settings: Settings) -> SqlitePredictionRepository:
+    """Ensure schema v4 is applied and return the prediction repository."""
+    SqliteMatchRepository(settings.db_path).migrate()
+    return SqlitePredictionRepository(settings.db_path)
+
+
+def build_predict_use_case(context: AppContext, *, fixtures_path: Path) -> PredictUseCase:
+    """Wire the Phase 5 prediction pipeline around an existing fixture file."""
+    settings = context.settings
+    return PredictUseCase(
+        fixtures=FileFixtureSource(fixtures_path),
+        matches=build_match_repository(settings),
+        ratings=build_ratings_repository(settings),
+        models=JoblibModelStore(settings.artifacts_dir),
+        context=build_research_context_use_case(context),
+        predictions=build_prediction_repository(settings),
+        reports=FilePredictionReportWriter(settings.reports_dir),
+        clock=SystemClock(),
+        logger=StructlogLogger(),
     )
